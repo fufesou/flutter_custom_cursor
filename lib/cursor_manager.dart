@@ -160,7 +160,10 @@ class CursorManager {
     _registrationTokens.remove(name);
     late final Future<void> deletion;
     deletion = Future.wait([
-      if (registration != null) registration,
+      // The registration future still reports its error to its caller.
+      // Cleanup must run even after failed creation, before a replacement starts.
+      if (registration != null)
+        registration.then<void>((_) {}, onError: (Object _) {}),
       if (previousDeletion != null) previousDeletion,
     ]).then<void>((_) async {
       await _getMethodChannel()

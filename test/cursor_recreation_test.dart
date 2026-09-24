@@ -27,6 +27,15 @@ void main() {
       }
     });
   }
+  test('failed pending creation does not block same-key recreation', () async {
+    final fixture = _RecreationTest();
+    await fixture.prepare();
+    try {
+      await fixture.checkFailedCreation();
+    } finally {
+      await fixture.dispose();
+    }
+  });
 }
 
 class _RecreationTest {
@@ -122,6 +131,27 @@ class _RecreationTest {
       for (var i = 0; i < count; i++) ...['delete', 'create'],
       'set'
     ]);
+  }
+
+  Future<void> checkFailedCreation() async {
+    const failureCode = 'create_failed';
+    final first = register();
+    final failed = expectLater(
+        first,
+        throwsA(isA<PlatformException>()
+            .having((error) => error.code, 'code', failureCode)));
+    await firstCreateEntered.future;
+    final deleted = manager.deleteCursor(name);
+    final replacement = register();
+    final token = manager.registrationTokenFor(name);
+    final recreated =
+        expectLater(Future.wait([deleted, replacement]), completes);
+    firstCreate.completeError(PlatformException(code: failureCode));
+    laterCreates.complete();
+    await Future.wait([failed, recreated]);
+    expect(manager.registrationTokenFor(name), same(token));
+    expect(nativeNames, contains(name));
+    expect(calls, ['delete', 'create']);
   }
 
   Future<void> dispose() async {
