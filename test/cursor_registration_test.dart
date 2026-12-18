@@ -2,248 +2,218 @@
 // ignore_for_file: invalid_use_of_protected_member
 
 import 'dart:async';
-import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_custom_cursor/cursor_manager.dart';
 import 'package:flutter_custom_cursor/flutter_custom_cursor.dart';
+
+import 'cursor_fixture.dart';
+
+const _byName = FlutterCustomMemoryImageCursor(key: cursorName);
+
+MouseCursorSession _session([MouseCursor cursor = _byName]) {
+  final session = cursor.createSession(device);
+  addTearDown(session.dispose);
+  return session;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  late _RegistrationTest testCase;
-  setUp(() async {
-    testCase = _RegistrationTest();
-    await testCase.setUp();
-  });
-  tearDown(() => testCase.tearDown());
-  test(
-      'activation waits for native creation', () => testCase.activationWaits());
-  test('a disposed session never activates a late cursor',
-      () => testCase.disposedSession());
-  test('deletion waits for an in-flight creation',
-      () => testCase.deletionWaits());
-  test('native creation failure is an explicit error',
-      () => testCase.creationFailure());
-  test('unawaited activation reports native creation failure',
-      () => testCase.activationFailure());
-  test('disposed activation reports native creation failure',
-      () => testCase.activationFailure(dispose: true));
-  test('unawaited activation reports invalid image geometry',
-      () => testCase.activationFailure(invalidGeometry: true));
+  _activationTests();
+  _failureTests();
+  for (final (wait, count) in [(false, 1), (true, 1), (true, 2)]) {
+    cursorTest('recreate after $count deletions, native pending=$wait',
+        (f) => _recreate(f, count, wait: wait));
+  }
+  cursorTest('failed pending creation does not block same-key recreation',
+      _failedCreation);
   for (final (failures, disposed) in [(1, false), (2, false), (1, true)]) {
-    test(
-        'same-key retry after $failures failures, disposed=$disposed',
-        () =>
-            testCase.registrationRetry(failures: failures, disposed: disposed));
+    cursorTest('same-key retry after $failures failures, disposed=$disposed',
+        (f) => _retry(f, failures, disposed: disposed));
   }
 }
 
-class _RegistrationTest {
-  static final channel = Platform.isWindows
-      ? SystemChannels.mouseCursor
-      : const MethodChannel('flutter_custom_cursor');
-  final manager = CursorManager.instance;
-  final calls = <String>[];
-  final createCalled = Completer<void>();
-  var nativeCreation = Completer<String>();
-  late ui.Image image;
-  late int routeCount;
-
-  Future<void> setUp() async {
-    routeCount =
-        TestWidgetsFlutterBinding.instance.pointerRouter.debugGlobalRouteCount;
-    final recorder = ui.PictureRecorder();
-    ui.Canvas(recorder).drawColor(const ui.Color(0xff123456), ui.BlendMode.src);
-    final picture = recorder.endRecording();
-    image = await picture.toImage(4, 4);
-    picture.dispose();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-      calls.add(call.method.split('/').first);
-      if (calls.last == 'createCustomCursor') {
-        if (!createCalled.isCompleted) createCalled.complete();
-        return nativeCreation.future;
-      }
-      return null;
+void _activationTests() {
+  void check(String description, Future<void> Function(CursorFixture) action,
+      List<String> expected) {
+    cursorTest(description, (f) async {
+      final response = f.pauseCreation();
+      final registered = f.register();
+      final pending = action(f);
+      await f.started.future;
+      expect(f.methods, [create]);
+      response.complete(cursorName);
+      await Future.wait([registered, pending]);
+      expect(f.methods, expected);
     });
   }
 
-  void tearDown() {
-    expect(TestWidgetsFlutterBinding.instance.pointerRouter.debugGlobalRouteCount,
-        routeCount);
-    image.dispose();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, null);
-  }
-
-  Future<void> activationWaits() async {
-    final registered = manager.registerCursorImage(
-        name: 'ready', image: image, hotSpot: const ui.Offset(1, 2));
-    final session =
-        const FlutterCustomMemoryImageCursor(key: 'ready').createSession(1);
-    final activated = session.activate();
-    await createCalled.future;
-    final before = List<String>.of(calls);
-    nativeCreation.complete('ready');
-    await registered;
-    await activated;
+  check('activation waits for native creation', (_) => _session().activate(),
+      [create, activate]);
+  check('a disposed session never activates a late cursor', (_) {
+    final session = _session();
+    final pending = session.activate();
     session.dispose();
-    await manager.deleteCursor('ready');
-    expect(before, ['createCustomCursor']);
-    expect(
-        calls, ['createCustomCursor', 'setCustomCursor', 'deleteCustomCursor']);
+    return pending;
+  }, [create]);
+  check('deletion waits for an in-flight creation',
+      (_) => manager.deleteCursor(cursorName), [create, delete]);
+
+  for (final withToken in [true, false]) {
+    check('deletion cancels pending activation, withToken=$withToken',
+        (f) async {
+      final activated = _session(withToken ? f.cursor() : _byName).activate();
+      await f.started.future;
+      await Future.wait([activated, manager.deleteCursor(cursorName)]);
+    }, [create, delete]);
   }
+}
 
-  Future<void> disposedSession() async {
-    final registered = manager.registerCursorImage(
-        name: 'stale', image: image, hotSpot: ui.Offset.zero);
-    final session =
-        const FlutterCustomMemoryImageCursor(key: 'stale').createSession(1);
-    final activated = session.activate();
-    session.dispose();
-    await createCalled.future;
-    nativeCreation.complete('stale');
-    await registered;
-    await activated;
-    await manager.deleteCursor('stale');
-    expect(calls, ['createCustomCursor', 'deleteCustomCursor']);
-  }
+List<FlutterErrorDetails> _captureErrors() {
+  final reports = <FlutterErrorDetails>[];
+  final previous = FlutterError.onError;
+  FlutterError.onError = reports.add;
+  addTearDown(() => FlutterError.onError = previous);
+  return reports;
+}
 
-  Future<void> deletionWaits() async {
-    final registered = manager.registerCursorImage(
-        name: 'delete', image: image, hotSpot: ui.Offset.zero);
-    final deleted = manager.deleteCursor('delete');
-    await createCalled.future;
-    final before = List<String>.of(calls);
-    nativeCreation.complete('delete');
-    await registered;
-    await deleted;
-    expect(before, ['createCustomCursor']);
-    expect(calls, ['createCustomCursor', 'deleteCustomCursor']);
-  }
+void _failureTests() {
+  cursorTest('native creation failure is an explicit error', (f) async {
+    f.pauseCreation().complete('');
+    await expectLater(f.register(), throwsA(isA<PlatformException>()));
+  });
 
-  Future<void> creationFailure() async {
-    final registered = manager.registerCursorImage(
-        name: 'error', image: image, hotSpot: ui.Offset.zero);
-    final assertion =
-        expectLater(registered, throwsA(isA<PlatformException>()));
-    await createCalled.future;
-    nativeCreation.complete('');
-    await assertion;
-  }
+  cursorTest(
+      'entering a region after registration failed never sets a missing cursor',
+      (f) async {
+    final response = f.pauseCreation();
+    final failed = expectLater(f.register(), throwsA(isA<PlatformException>()));
+    final cursor = f.cursor();
+    await f.started.future;
+    response.completeError(PlatformException(code: 'create_failed'));
+    await failed;
+    await _session(cursor).activate();
+    expect(f.methods, [create]);
+  });
 
-  Future<void> registrationRetry(
-      {required int failures, required bool disposed}) async {
-    const name = 'retry';
-    final mouse = MouseCursorManager(SystemMouseCursors.basic);
-    final reports = <FlutterErrorDetails>[];
-    final previousHandler = FlutterError.onError;
-    FlutterError.onError = reports.add;
-    addTearDown(() => FlutterError.onError = previousHandler);
-    for (var attempt = 0; attempt < failures; attempt++) {
-      await _failRegistration(mouse, name);
-    }
-    expect(reports, hasLength(failures));
-    expect(reports.every((report) => report.library == 'flutter_custom_cursor'),
-        isTrue);
-    final failedCursor = mouse.debugDeviceActiveCursor(1);
-    nativeCreation = Completer<String>();
-    final retry = manager.registerCursorImage(
-        name: name, image: image, hotSpot: ui.Offset.zero);
-    final retriedCursor = _cursor(name);
-    expect(retriedCursor, isNot(failedCursor));
-    final hash = retriedCursor.hashCode;
-    mouse.handleDeviceCursorUpdate(1, null, [retriedCursor]);
-    if (disposed) {
-      mouse.handleDeviceCursorUpdate(1, null, [SystemMouseCursors.basic]);
-    }
-    nativeCreation.complete(name);
-    await retry;
-    await Future<void>.delayed(Duration.zero);
-    expect(_cursor(name), retriedCursor);
-    expect(_cursor(name).hashCode, hash);
-    if (!disposed) {
-      for (var movement = 0; movement < 3; movement++) {
-        mouse.handleDeviceCursorUpdate(1, null, [_cursor(name)]);
-        await Future<void>.delayed(Duration.zero);
-      }
-    }
-    mouse.handleDeviceCursorUpdate(1, null, [SystemMouseCursors.basic]);
-    await manager.deleteCursor(name);
-    expect(manager.registrationTokenFor(name), isNull);
-    expect(reports, hasLength(failures));
-    expect(calls, [
-      for (var attempt = 0; attempt <= failures; attempt++)
-        'createCustomCursor',
-      if (!disposed) 'setCustomCursor',
-      'deleteCustomCursor',
-    ]);
-  }
-
-  Future<void> _failRegistration(MouseCursorManager mouse, String name) async {
-    nativeCreation = Completer<String>();
-    final failed = manager.registerCursorImage(
-        name: name, image: image, hotSpot: ui.Offset.zero);
-    final failure = expectLater(failed, throwsA(isA<PlatformException>()));
-    final cursor = _cursor(name);
-    mouse.handleDeviceCursorUpdate(1, null, [cursor]);
-    expect(
-        manager.registerCursorImage(
-            name: name, image: image, hotSpot: ui.Offset.zero),
-        same(failed));
-    expect(_cursor(name), cursor);
-    await createCalled.future;
-    nativeCreation.complete('');
-    await failure;
-    await Future<void>.delayed(Duration.zero);
-    expect(manager.registrationTokenFor(name), isNull);
-    expect(calls, isNot(contains('setCustomCursor')));
-  }
-
-  FlutterCustomMemoryImageCursor _cursor(String name) =>
-      FlutterCustomMemoryImageCursor(
-          key: name, registrationToken: manager.registrationTokenFor(name));
-
-  Future<void> activationFailure(
-      {bool dispose = false, bool invalidGeometry = false}) async {
-    const name = 'activation-error';
-    const device = 1;
-    final reports = <FlutterErrorDetails>[];
-    final previousHandler = FlutterError.onError;
-    FlutterError.onError = reports.add;
-    addTearDown(() => FlutterError.onError = previousHandler);
-    final registered = manager.registerCursorImage(
-        name: name,
-        image: image,
-        hotSpot: invalidGeometry
-            ? ui.Offset(image.width.toDouble(), 0)
-            : ui.Offset.zero);
-    final session =
-        const FlutterCustomMemoryImageCursor(key: name).createSession(device);
-    addTearDown(session.dispose);
-    unawaited(session.activate());
-    if (dispose) session.dispose();
-    if (!invalidGeometry) {
-      await createCalled.future;
-      nativeCreation.complete('');
-    }
-    // Drain activation's asynchronous continuation without awaiting its future.
-    await Future<void>.delayed(Duration.zero);
-    final report = reports.single;
-    expect(report.exception,
-        invalidGeometry ? isA<ArgumentError>() : isA<PlatformException>());
-    expect(report.stack.toString(), isNotEmpty);
-    expect(report.library, 'flutter_custom_cursor');
-    expect(report.context?.toDescription(), contains(name));
-    expect(report.silent, isFalse);
-    await registered.then<void>((_) => fail('Registration must fail.'),
-        onError: (Object error, StackTrace stack) {
+  for (final (description, dispose, invalid) in [
+    ('unawaited activation reports native creation failure', false, false),
+    ('disposed activation reports native creation failure', true, false),
+    ('unawaited activation reports invalid image geometry', false, true),
+  ]) {
+    cursorTest(description, (f) async {
+      final reports = _captureErrors();
+      f.pauseCreation().complete('');
+      final registered = f.register(
+          hotSpot: invalid ? const ui.Offset(-1, 0) : ui.Offset.zero);
+      final session = _session();
+      unawaited(session.activate());
+      if (dispose) session.dispose();
+      final (error, stack) = await registered.then<(Object, StackTrace)>(
+          (_) => fail('Registration must fail.'),
+          onError: (Object error, StackTrace stack) => (error, stack));
+      final report = reports.single;
+      expect(report.exception,
+          invalid ? isA<ArgumentError>() : isA<PlatformException>());
+      expect(report.stack.toString(), isNotEmpty);
+      expect(report.library, 'flutter_custom_cursor');
+      expect(report.context?.toDescription(), contains(cursorName));
+      expect(report.silent, isFalse);
       expect(error, same(report.exception));
       expect(stack, same(report.stack));
+      expect(f.methods, invalid ? isEmpty : [create]);
     });
-    expect(calls, invalidGeometry ? isEmpty : ['createCustomCursor']);
   }
+}
+
+Future<void> _retry(CursorFixture f, int failures,
+    {required bool disposed}) async {
+  final reports = _captureErrors();
+  for (var attempt = 0; attempt <= failures; attempt++) {
+    final retry = attempt == failures;
+    f.pauseCreation().complete(retry ? cursorName : '');
+    final pending = f.register();
+    final cursor = f.cursor();
+    final hash = cursor.hashCode;
+    expect(cursor, isNot(f.mouse.debugDeviceActiveCursor(device)));
+    f.show(cursor);
+    expect(f.register(), same(pending));
+    expect(f.cursor(), cursor);
+    if (retry && disposed) f.show(SystemMouseCursors.basic);
+    await expectLater(
+        pending, retry ? completes : throwsA(isA<PlatformException>()));
+    await Future<void>.delayed(Duration.zero);
+    if (retry) {
+      expect(f.cursor(), cursor);
+      expect(f.cursor().hashCode, hash);
+    } else {
+      expect(f.token, isNull);
+    }
+  }
+  if (!disposed) f.show(f.cursor());
+  f.show(SystemMouseCursors.basic);
+  await manager.deleteCursor(cursorName);
+  expect(f.token, isNull);
+  expect(reports, hasLength(failures));
+  expect(reports.map((e) => e.library), everyElement('flutter_custom_cursor'));
+  expect(f.methods,
+      [...List.filled(failures + 1, create), if (!disposed) activate, delete]);
+}
+
+Future<void> _failedCreation(CursorFixture f) async {
+  const code = 'create_failed';
+  final response = f.pauseCreation();
+  final failed = expectLater(f.register(),
+      throwsA(isA<PlatformException>().having((e) => e.code, 'code', code)));
+  await f.started.future;
+  final deleted = manager.deleteCursor(cursorName);
+  final replacement = f.register();
+  final token = f.token;
+  response.completeError(PlatformException(code: code));
+  f.pauseCreation().complete(cursorName);
+  await Future.wait([failed, deleted, replacement]);
+  expect(f.token, same(token));
+  expect(f.names, contains(cursorName));
+  expect(f.methods, [create, delete, create]);
+}
+
+Future<void> _recreate(CursorFixture f, int count, {required bool wait}) async {
+  final response = f.pauseCreation();
+  final first = f.register();
+  final firstToken = f.token;
+  if (wait) await f.started.future;
+  final deletions = <Future<void>>[];
+  var replacement = first;
+  for (var i = 0; i < count; i++) {
+    deletions.add(manager.deleteCursor(cursorName));
+    replacement = f.register();
+  }
+  final token = f.token;
+  final activated = _session(f.cursor()).activate();
+  await f.started.future;
+  response.complete(cursorName);
+  final next = f.pauseCreation();
+  await first;
+  await deletions.first;
+  expect(replacement, isNot(same(first)));
+  expect(f.register(), same(replacement));
+  expect(token, isNotNull);
+  expect(token, isNot(same(firstToken)));
+  expect(f.token, same(token));
+  var ready = false;
+  final registered =
+      manager.ensureCursorRegistered(cursorName).then((_) => ready = true);
+  await Future<void>.delayed(Duration.zero);
+  expect(ready, isFalse);
+  next.complete(cursorName);
+  await Future.wait([...deletions, replacement, registered, activated]);
+  expect(f.token, same(token));
+  expect(f.names, contains(cursorName));
+  expect(f.methods, [
+    create,
+    for (var i = 0; i < count; i++) ...[delete, create],
+    activate,
+  ]);
 }

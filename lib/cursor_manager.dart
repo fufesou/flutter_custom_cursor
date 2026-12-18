@@ -25,6 +25,11 @@ class CursorData {
   }
 }
 
+// The registration itself is the token, including after creation finishes.
+class _ImageRegistration {
+  Future<String>? pending;
+}
+
 /// The cursor manager
 class CursorManager {
   static const channel = SystemChannels.mouseCursor;
@@ -34,20 +39,15 @@ class CursorManager {
 
   CursorManager._();
   static CursorManager instance = CursorManager._();
-  // Encoding runs before the platform call. Channel FIFO alone cannot order
-  // activation or deletion against an image whose encoding is still pending.
-  final _pendingImages = <String, Future<String>>{};
+  final _images = <String, _ImageRegistration>{};
   final _pendingDeletions = <String, Future<void>>{};
-  final _registrationTokens = <String, Object>{};
 
-  /// Stable for an image registration; a retry after failure gets a new token.
-  Object? registrationTokenFor(String name) => _registrationTokens[name];
+  Object? registrationTokenFor(String name) => _images[name];
+
+  Future<String>? pendingRegistrationFor(String name) => _images[name]?.pending;
 
   /// Registers [image] at [scale] logical pixels per source pixel.
-  /// [hotSpot] is in source pixels; [devicePixelRatio] is the controller view's
-  /// current DPR. Artwork and hotspot are scaled together. GTK quantizes the
-  /// result to logical pixels; Windows quantizes to physical pixels.
-  /// Use a different [name] whenever the image, scale or DPR changes.
+  /// Use a new [name] when the image, scale or DPR changes.
   Future<String> registerCursorImage({
     required String name,
     required ui.Image image,
@@ -55,51 +55,49 @@ class CursorManager {
     double scale = 1,
     double devicePixelRatio = 1,
   }) {
-    final pending = _pendingImages[name];
+    if (name.isEmpty) {
+      return Future.error(
+          ArgumentError.value(name, 'name', 'Must not be empty.'));
+    }
+    final pending = pendingRegistrationFor(name);
     if (pending != null) return pending;
+
+    final registration = _ImageRegistration();
+    _images[name] = registration;
+    final encoded = encodeCursorImage(
+      name: name,
+      image: image,
+      hotSpot: hotSpot,
+      scale: scale,
+      devicePixelRatio: devicePixelRatio,
+    );
+    return registration.pending = _createImage(name, registration, encoded);
+  }
+
+  Future<String> _createImage(String name, _ImageRegistration registration,
+      Future<Map<String, dynamic>> encoded) async {
+    // Capture the previous deletion before a new one can be queued.
     final deletion = _pendingDeletions[name];
-    late final Future<String> registration;
-    registration = encodeCursorImage(
-            name: name,
-            image: image,
-            hotSpot: hotSpot,
-            scale: scale,
-            devicePixelRatio: devicePixelRatio,
-            platform: switch (Platform.operatingSystem) {
-              'macos' => TargetPlatform.macOS,
-              'linux' => TargetPlatform.linux,
-              'windows' => TargetPlatform.windows,
-              _ =>
-                throw UnsupportedError('Image cursors require a desktop OS.'),
-            })
-        .then((arguments) async {
-      await deletion;
-      final cursorName = await _getMethodChannel()
+    try {
+      final arguments = await encoded;
+      if (deletion != null) await deletion;
+      final result = await _getMethodChannel()
           .invokeMethod<String>(_getMethod(createCursorKey), arguments);
-      if (cursorName != name) {
+      if (result != name) {
         throw PlatformException(
             code: 'cursor_creation_failed',
             message: 'The native backend did not register cursor $name.');
       }
+      registration.pending = null;
       return name;
-    }).catchError((Object error, StackTrace stack) {
-      if (identical(_pendingImages[name], registration)) {
-        _registrationTokens.remove(name);
-      }
-      Error.throwWithStackTrace(error, stack);
-    }).whenComplete(() {
-      if (identical(_pendingImages[name], registration)) {
-        _pendingImages.remove(name);
-      }
-    });
-    _registrationTokens[name] = Object();
-    _pendingImages[name] = registration;
-    return registration;
+    } catch (_) {
+      if (identical(_images[name], registration)) _images.remove(name);
+      rethrow;
+    }
   }
 
-  /// Waits for image encoding and native creation, if still in progress.
   Future<void> ensureCursorRegistered(String name) async {
-    await _pendingImages[name];
+    await pendingRegistrationFor(name);
   }
 
   /// [Note]
@@ -153,28 +151,33 @@ class CursorManager {
   }
 
   Future<void> deleteCursor(String name) {
-    // Detach this generation now. A later registration must wait for deletion
-    // and create a new cursor, rather than reuse the image being deleted.
-    final registration = _pendingImages.remove(name);
-    final previousDeletion = _pendingDeletions[name];
-    _registrationTokens.remove(name);
-    late final Future<void> deletion;
-    deletion = Future.wait([
-      // The registration future still reports its error to its caller.
-      // Cleanup must run even after failed creation, before a replacement starts.
-      if (registration != null)
-        registration.then<void>((_) {}, onError: (Object _) {}),
-      if (previousDeletion != null) previousDeletion,
-    ]).then<void>((_) async {
-      await _getMethodChannel()
-          .invokeMethod(_getMethod(deleteCursorMethod), {"name": name});
-    }).whenComplete(() {
+    final image = _images.remove(name);
+    if (image == null) {
+      return _pendingDeletions[name] ?? _deleteNativeCursor(name);
+    }
+
+    final deletion = _deleteNativeCursor(name, image.pending);
+    _pendingDeletions[name] = deletion;
+    return deletion.whenComplete(() {
       if (identical(_pendingDeletions[name], deletion)) {
         _pendingDeletions.remove(name);
       }
     });
-    _pendingDeletions[name] = deletion;
-    return deletion;
+  }
+
+  Future<void> _deleteNativeCursor(String name,
+      [Future<String>? pending]) async {
+    // Ready cursors must reach the platform channel before a same-name create.
+    if (pending != null) {
+      final previous = _pendingDeletions[name];
+      await Future.wait([
+        // The registration caller receives creation errors. Still run cleanup.
+        pending.then<void>((_) {}, onError: (Object _) {}),
+        if (previous != null) previous,
+      ]);
+    }
+    await _getMethodChannel()
+        .invokeMethod(_getMethod(deleteCursorMethod), {"name": name});
   }
 
   Future<void> setSystemCursor(String name) async {

@@ -7,23 +7,24 @@ import 'package:flutter_custom_cursor/cursor_manager.dart';
 
 class FlutterCustomMemoryImageCursor extends MouseCursor {
   final String? key;
-  // Pass CursorManager.registrationTokenFor(key) for retryable image cursors.
-  // A failed session must differ from the session for a new registration.
+
+  /// Use [CursorManager.registrationTokenFor] for image cursors.
   final Object? registrationToken;
   const FlutterCustomMemoryImageCursor({this.key, this.registrationToken})
       : assert((key != null && key != ""));
 
-  // Flutter replaces cursor sessions on inequality, even for a cached bitmap.
+  // Buffer cursors keep identity equality, even when a name is reused.
   @override
   bool operator ==(Object other) =>
-      other.runtimeType == runtimeType &&
-      other is FlutterCustomMemoryImageCursor &&
-      other.key == key &&
-      identical(other.registrationToken, registrationToken);
+      identical(this, other) ||
+      (registrationToken != null &&
+          other.runtimeType == runtimeType &&
+          other is FlutterCustomMemoryImageCursor &&
+          other.key == key &&
+          identical(other.registrationToken, registrationToken));
 
   @override
-  int get hashCode =>
-      Object.hash(runtimeType, key, identityHashCode(registrationToken));
+  int get hashCode => identityHashCode(registrationToken ?? this);
 
   @override
   MouseCursorSession createSession(int device) =>
@@ -47,17 +48,27 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
 
   @override
   Future<void> activate() async {
+    if (_disposed) return;
+    final manager = CursorManager.instance;
+    final name = cursor.key.toString();
+    final token = manager.registrationTokenFor(name);
+    if (cursor.registrationToken != null &&
+        !identical(cursor.registrationToken, token)) {
+      return;
+    }
+    // Keep ready cursors in channel order with a subsequent delete.
+    final pending = manager.pendingRegistrationFor(name);
+    if (pending == null) return manager.setSystemCursor(name);
+
     final router = GestureBinding.instance.pointerRouter;
-    // Flutter drops removed-pointer sessions without calling dispose(). Track
-    // removal only while registration is pending, including exit and re-entry.
+    // Flutter drops removed-pointer sessions without calling dispose().
     void onPointerEvent(PointerEvent event) {
       if (event is PointerRemovedEvent && event.device == device) dispose();
     }
 
     router.addGlobalRoute(onPointerEvent);
     try {
-      await CursorManager.instance
-          .ensureCursorRegistered(cursor.key.toString());
+      await pending;
     } catch (error, stackTrace) {
       // Flutter does not await activation, so report this error explicitly.
       FlutterError.reportError(FlutterErrorDetails(
@@ -71,13 +82,11 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
     } finally {
       router.removeGlobalRoute(onPointerEvent);
     }
-    // The pointer may have left this region while registration was pending.
-    if (_disposed) return;
-    await CursorManager.instance.setSystemCursor(cursor.key.toString());
+    if (!_disposed && identical(token, manager.registrationTokenFor(name))) {
+      await manager.setSystemCursor(name);
+    }
   }
 
   @override
-  void dispose() {
-    _disposed = true;
-  }
+  void dispose() => _disposed = true;
 }

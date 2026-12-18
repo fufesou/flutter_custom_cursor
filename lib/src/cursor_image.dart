@@ -1,122 +1,87 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
-// GTK uses integer logical cursor dimensions and an integer buffer scale.
-// Returned hotspots are in buffer pixels; macOS and GTK convert them to logical
-// coordinates using imagePixelRatio. Always derive them from the rounded raster.
+TargetPlatform get _desktopPlatform => switch (Platform.operatingSystem) {
+      'macos' => TargetPlatform.macOS,
+      'linux' => TargetPlatform.linux,
+      'windows' => TargetPlatform.windows,
+      _ => throw UnsupportedError('Image cursors require a desktop OS.'),
+    };
+
 Future<Map<String, dynamic>> encodeCursorImage({
   required String name,
   required ui.Image image,
   required ui.Offset hotSpot,
   required double scale,
   required double devicePixelRatio,
-  required TargetPlatform platform,
+  TargetPlatform? platform,
 }) async {
-  _validateGeometry(
-      image: image,
-      hotSpot: hotSpot,
-      scale: scale,
-      devicePixelRatio: devicePixelRatio);
-  final linux = platform == TargetPlatform.linux;
-  final ratio = linux ? devicePixelRatio.ceilToDouble() : devicePixelRatio;
-  // A thin axis must survive rounding, including GTK's logical-pixel rounding
-  // before applying the buffer scale. Hotspots below use these actual dimensions.
-  const minRasterSize = 1;
-  int pixels(int value) => linux
-      ? math.max(minRasterSize, (value * scale).round()) * ratio.toInt()
-      : math.max(minRasterSize, (value * scale * ratio).round());
-  final width = pixels(image.width);
-  final height = pixels(image.height);
-  final ownedImage = image.clone();
-  final bufferWidth = linux ? math.max(width, height) : width;
-  try {
-    final raster = await _rasterize(
-        image: ownedImage,
-        width: width,
-        height: height,
-        bufferWidth: bufferWidth);
-    try {
-      return <String, dynamic>{
-        'name': name,
-        'buffer': await _encode(raster, platform),
-        'width': bufferWidth,
-        'height': height,
-        'hotX': _hotspot(hotSpot.dx * width / image.width,
-            pixels: width, ratio: ratio, platform: platform),
-        'hotY': _hotspot(hotSpot.dy * height / image.height,
-            pixels: height, ratio: ratio, platform: platform),
-        'imagePixelRatio': ratio,
-      };
-    } finally {
-      raster.dispose();
-    }
-  } finally {
-    ownedImage.dispose();
-  }
-}
-
-void _validateGeometry(
-    {required ui.Image image,
-    required ui.Offset hotSpot,
-    required double scale,
-    required double devicePixelRatio}) {
-  if (!scale.isFinite ||
-      scale <= 0 ||
-      !devicePixelRatio.isFinite ||
-      devicePixelRatio <= 0) {
+  final os = platform ?? _desktopPlatform;
+  bool validScale(double value) => value.isFinite && value > 0;
+  if (!validScale(scale) || !validScale(devicePixelRatio)) {
     throw ArgumentError(
         'Cursor scale and devicePixelRatio must be positive and finite.');
   }
-  if (!hotSpot.dx.isFinite ||
-      !hotSpot.dy.isFinite ||
-      hotSpot.dx < 0 ||
-      hotSpot.dy < 0 ||
-      hotSpot.dx >= image.width ||
-      hotSpot.dy >= image.height) {
+  final source =
+      ui.Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble());
+  if (!source.contains(hotSpot)) {
     throw ArgumentError.value(
         hotSpot, 'hotSpot', 'Must be inside the source image.');
   }
-}
 
-double _hotspot(double value,
-    {required int pixels,
-    required double ratio,
-    required TargetPlatform platform}) {
-  if (platform == TargetPlatform.linux) {
-    return math.min((value / ratio).round(), pixels ~/ ratio - 1) * ratio;
-  }
-  if (platform == TargetPlatform.windows) {
-    return math.min(value.round(), pixels - 1).toDouble();
-  }
-  return value;
-}
+  // GTK rounds sizes and hotspots in logical pixels before applying its scale.
+  final linux = os == TargetPlatform.linux;
+  final ratio = linux ? devicePixelRatio.ceilToDouble() : devicePixelRatio;
+  const minSize = 1;
+  int pixels(int value) => linux
+      ? math.max(minSize, (value * scale).round()) * ratio.toInt()
+      : math.max(minSize, (value * scale * ratio).round());
 
-Future<ui.Image> _rasterize(
-    {required ui.Image image,
-    required int width,
-    required int height,
-    required int bufferWidth}) async {
-  final recorder = ui.PictureRecorder();
-  final canvas = ui.Canvas(recorder);
-  // Keep tall Linux cursors complete on hardware cursor planes by padding
-  // the right edge with transparency, without stretching or moving the art.
-  canvas.drawImageRect(
-      image,
-      ui.Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-      ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
-      // Bilinear minification can miss thin strokes between sample locations.
-      ui.Paint()
-        ..filterQuality = width < image.width || height < image.height
-            ? ui.FilterQuality.medium
-            : ui.FilterQuality.low);
-  final picture = recorder.endRecording();
+  double hotspot(double value, int size) {
+    if (os == TargetPlatform.macOS) return value;
+    final step = linux ? ratio : 1.0;
+    return math.min((value / step).round() * step, size - step);
+  }
+
+  final width = pixels(image.width);
+  final height = pixels(image.height);
+  final target = ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble());
+  final raster = await _rasterize(image, source, target, square: linux);
   try {
-    return await picture.toImage(bufferWidth, height);
+    return {
+      'name': name,
+      'buffer': await _encode(raster, os),
+      'width': raster.width,
+      'height': raster.height,
+      'hotX': hotspot(hotSpot.dx * width / source.width, width),
+      'hotY': hotspot(hotSpot.dy * height / source.height, height),
+      'imagePixelRatio': ratio,
+    };
   } finally {
-    picture.dispose();
+    raster.dispose();
   }
+}
+
+// Record the image before the first await so the caller can dispose it immediately.
+Future<ui.Image> _rasterize(ui.Image image, ui.Rect source, ui.Rect target,
+    {required bool square}) {
+  final recorder = ui.PictureRecorder();
+  // Bilinear minification can miss thin strokes between sample locations.
+  final downscale =
+      target.width < source.width || target.height < source.height;
+  final paint = ui.Paint()
+    ..filterQuality =
+        downscale ? ui.FilterQuality.medium : ui.FilterQuality.low;
+  ui.Canvas(recorder).drawImageRect(image, source, target, paint);
+  final picture = recorder.endRecording();
+  // Pad the GTK buffer after scaling so the art and hotspot stay in place.
+  final side = square ? math.max(target.width, target.height).toInt() : null;
+  return picture
+      .toImage(side ?? target.width.toInt(), side ?? target.height.toInt())
+      .whenComplete(picture.dispose);
 }
 
 Future<Uint8List> _encode(ui.Image image, TargetPlatform platform) async {

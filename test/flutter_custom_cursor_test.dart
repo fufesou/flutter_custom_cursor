@@ -1,68 +1,190 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_custom_cursor/cursor_manager.dart';
-import 'package:flutter_custom_cursor/flutter_custom_cursor.dart';
+
+import 'cursor_fixture.dart';
+
+const _bytesPerPixel = 4;
+final _data = CursorData()
+  ..name = 'legacy'
+  ..buffer = Uint8List(_bytesPerPixel)
+  ..width = 1
+  ..height = 1
+  ..hotX = 0
+  ..hotY = 0;
+
+enum _Target { outside, text, remote, otherDevice }
+
+const _remote = Offset(100, 100);
+const _text = Offset(600, 100);
+const _otherDevice = 2;
 
 void main() {
-  final binding = TestWidgetsFlutterBinding.ensureInitialized();
-  test('unchanged keys retain the active mouse cursor session', () async {
-    final channel = Platform.isWindows
-        ? SystemChannels.mouseCursor
-        : const MethodChannel('flutter_custom_cursor');
-    final activated = <String>[];
-    binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
-        (call) async {
-      expect(call.method.split('/').first, 'setCustomCursor');
-      activated.add(call.arguments['name'] as String);
-      return null;
+  TestWidgetsFlutterBinding.ensureInitialized();
+  _readyTests();
+  _legacyTests();
+  for (final target in _Target.values) {
+    testWidgets('pending cursor registration after pointer exit: $target',
+        (tester) => tester.runAsync(() => _checkExit(tester, target)));
+  }
+}
+
+void _readyTests() {
+  for (final image in [false, true]) {
+    cursorTest('ready cursor activates before immediate deletion, image=$image',
+        (f) async {
+      final name = image
+          ? await f.register(name: 'ready')
+          : await manager.registerCursor(_data);
+      f.show(f.cursor(name));
+      await manager.deleteCursor(name);
+      expect(f.methods, [create, activate, delete]);
     });
-    addTearDown(() => binding.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, null));
-    final mouse = MouseCursorManager(SystemMouseCursors.basic);
-    for (final key in ['first', 'first', 'first', 'second', 'second', 'first']) {
-      // Rebuilds create distinct objects for the same already-registered bitmap.
-      mouse.handleDeviceCursorUpdate(
-          1, null, [FlutterCustomMemoryImageCursor(key: key)]);
-      await Future<void>.delayed(Duration.zero);
-    }
-    expect(activated, ['first', 'second', 'first']);
+  }
+  cursorTest('image registration rejects an empty name before any native call',
+      (f) async {
+    await expectLater(f.register(name: ''), throwsArgumentError);
+    expect(manager.registrationTokenFor(''), isNull);
+    expect(f.calls, isEmpty);
   });
-  test('legacy buffer calls keep the native OS channel and units', () async {
+
+  cursorTest(
+      'unchanged image registrations retain the active mouse cursor session',
+      (f) async {
+    for (final key in ['first', 'second']) {
+      await f.register(name: key);
+    }
+    const movements = ['first', 'first', 'first', 'second', 'second', 'first'];
+    for (final key in movements) {
+      f.show(f.cursor(key));
+    }
+    final activated = f.calls.where((call) => call.method.startsWith(activate));
+    expect(activated.map((call) => call.arguments['name']),
+        ['first', 'second', 'first']);
+  });
+
+  cursorTest('an old region cannot activate a replacement with the same name',
+      (f) async {
+    final name = await f.register(name: 'recreated');
+    final old = f.cursor(name);
+    await manager.deleteCursor(name);
+    await f.register(name: name);
+    f.show(old);
+    expect(f.methods, [create, delete, create]);
+    f.show(f.cursor(name));
+    expect(f.methods.last, activate);
+  });
+}
+
+void _legacyTests() {
+  final name = _data.name;
+  cursorTest(
+      'same-name legacy replacement reactivates under a stationary pointer',
+      (f) async {
+    await manager.registerCursor(_data);
+    f.show(f.cursor(name));
+    await manager.deleteCursor(name);
+    await manager.registerCursor(_data);
+    f.show(f.cursor(name));
+    expect(f.methods, [create, activate, delete, create, activate]);
+  });
+
+  cursorTest(
+      'legacy deletion precedes immediate same-name registration and activation',
+      (f) async {
+    await manager.registerCursor(_data);
+    await Future.wait([
+      manager.deleteCursor(name),
+      manager.registerCursor(_data),
+      manager.setSystemCursor(name)
+    ]);
+    expect(f.methods, [create, delete, create, activate]);
+  });
+
+  cursorTest('legacy buffer calls keep the native OS channel and units',
+      (f) async {
     debugDefaultTargetPlatformOverride =
         Platform.isWindows ? TargetPlatform.macOS : TargetPlatform.windows;
-    final channel = Platform.isWindows
-        ? SystemChannels.mouseCursor
-        : const MethodChannel('flutter_custom_cursor');
-    final calls = <MethodCall>[];
-    binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
-        (call) async {
-      calls.add(call);
-      return call.method.startsWith('createCustomCursor') ? 'legacy' : null;
-    });
-    addTearDown(() {
-      debugDefaultTargetPlatformOverride = null;
-      binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
-    });
-    final data = CursorData()
-      ..name = 'legacy'
-      ..buffer = Uint8List(4)
-      ..width = 1
-      ..height = 1
-      ..hotX = 0
-      ..hotY = 0;
-    final manager = CursorManager.instance;
-    expect(await manager.registerCursor(data), 'legacy');
-    await manager.setSystemCursor('legacy');
-    await manager.deleteCursor('legacy');
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    expect(await manager.registerCursor(_data), name);
+    await manager.setSystemCursor(name);
+    await manager.deleteCursor(name);
     final suffix = Platform.isWindows ? '/windows' : '';
-    expect(calls.map((call) => call.method), [
-      'createCustomCursor$suffix',
-      'setCustomCursor$suffix',
-      'deleteCustomCursor$suffix'
-    ]);
-    expect(calls.first.arguments, data.toJson());
+    expect(f.calls.map((call) => call.method),
+        ['$create$suffix', '$activate$suffix', '$delete$suffix']);
+    expect(f.calls.first.arguments, _data.toJson());
   });
+}
+
+Future<void> _checkExit(WidgetTester tester, _Target target) async {
+  final f = await setupCursors(recordSystem: true);
+  final pointer = TestPointer(device, ui.PointerDeviceKind.mouse, device);
+  final pause = f.pauseCreation();
+  final registration = f.register();
+  try {
+    await tester.pumpWidget(_regions(f.cursor()));
+    await tester.sendEventToBinding(pointer.addPointer(location: _remote));
+    await tester.pump();
+    await f.started.future;
+    await _exit(tester, pointer, target);
+    pause.complete(cursorName);
+    await registration;
+    await tester.pump();
+    final active = target == _Target.remote || target == _Target.otherDevice;
+    expect(f.methods.where((method) => method == activate),
+        hasLength(active ? 1 : 0));
+    if (target != _Target.text && target != _Target.remote) return;
+
+    final position = target == _Target.text ? _text : _remote;
+    final before = List.of(f.calls);
+    for (final dx in [1.0, 2.0, 3.0]) {
+      await tester.sendEventToBinding(pointer.hover(position + Offset(dx, 0)));
+      await tester.pump();
+    }
+    expect(f.calls, before);
+    if (target == _Target.text) {
+      expect(f.calls.last.arguments['kind'], 'text');
+    } else {
+      expect(f.methods.last, activate);
+    }
+  } finally {
+    if (!pause.isCompleted) pause.complete(cursorName);
+    await tester.pumpWidget(const SizedBox());
+    await manager.deleteCursor(cursorName);
+  }
+}
+
+Widget _regions(MouseCursor remote) {
+  Widget region(MouseCursor cursor) => Expanded(
+      child: MouseRegion(cursor: cursor, child: const SizedBox.expand()));
+  return Directionality(
+    textDirection: TextDirection.ltr,
+    child: Row(children: [
+      region(remote),
+      region(SystemMouseCursors.text),
+    ]),
+  );
+}
+
+Future<void> _exit(
+    WidgetTester tester, TestPointer pointer, _Target target) async {
+  if (target == _Target.otherDevice) {
+    final other =
+        TestPointer(_otherDevice, ui.PointerDeviceKind.mouse, _otherDevice);
+    await tester.sendEventToBinding(other.addPointer(location: _text));
+    await tester.sendEventToBinding(other.removePointer());
+  } else {
+    await tester.sendEventToBinding(pointer.removePointer());
+    expect(tester.binding.mouseTracker.debugDeviceActiveCursor(device), isNull);
+    if (target != _Target.outside) {
+      await tester.sendEventToBinding(pointer.addPointer(
+          location: target == _Target.text ? _text : _remote));
+    }
+  }
+  await tester.pump();
 }
