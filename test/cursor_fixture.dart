@@ -87,6 +87,11 @@ Future<CursorFixture> setupCursors({bool recordSystem = false}) async {
     });
   }
   addTearDown(() async {
+    final response = fixture._response;
+    if (response != null && !response.isCompleted) {
+      response.complete(cursorName);
+      await manager.deleteCursor(cursorName);
+    }
     for (final name in fixture.names.toList()) {
       await manager.deleteCursor(name);
     }

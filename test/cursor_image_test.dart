@@ -32,10 +32,8 @@ void main() {
           raster.checkImage);
       test('$platform DPR $dpr keeps thin cursor axes and hotspots valid',
           raster.checkThin);
-      if (dpr != 1.25) {
-        test('$platform DPR $dpr preserves sparse strokes when downscaling',
-            raster.checkStrokes);
-      }
+      test('$platform DPR $dpr preserves sparse strokes when downscaling',
+          raster.checkStrokes);
     }
   }
   test('rejects invalid scales and source hotspots', () async {
@@ -147,11 +145,11 @@ class _Raster {
         expect(alpha(w - 1, h - 1), greaterThan(0));
         expect(w < longSide ? alpha(w, 0) : alpha(0, h), 0);
       }
-      for (final (key, size) in [('hotX', w), ('hotY', h)]) {
-        expect(args[key], inInclusiveRange(0, size - (linux ? ratio : 0)));
-        if (size == shortSide) {
-          expect(args[key], platform == TargetPlatform.macOS ? 0.5 : 0.0);
-        }
+      if (platform == TargetPlatform.macOS) {
+        expect(args['hotX'], corner.dx * w / width);
+        expect(args['hotY'], corner.dy * h / height);
+      } else {
+        expect((args['hotX'], args['hotY']), (w - shortSide, h - shortSide));
       }
     }
   }
@@ -167,17 +165,23 @@ class _Raster {
         addTearDown(image.dispose);
         for (final scale in [0.25, 0.5, 1.0, 2.0]) {
           final args = await encode(image, _center, scale);
-          final size = (_side * scale * dpr).round();
+          final size = (_side * scale * ratio).round();
           expect((args['width'], args['height']), (size, size));
           expect((args['hotX'], args['hotY']), (size / 2, size / 2));
           final bytes = await pixels(args);
           final alpha = [
             for (var i = _alpha; i < bytes.length; i += _channels) bytes[i]
           ];
-          final coverage = alpha.reduce((a, b) => a + b);
           final reason = '$stroke scale=$scale DPR=$dpr';
-          // A one-pixel stroke covers 1/64 of the square at every output size.
-          expect(coverage, greaterThan(0), reason: reason);
+          final line = ((position + 0.5) * size / _side).floor();
+          final samples = Iterable.generate(
+              size,
+              (i) =>
+                  alpha[stroke.width == 1 ? i * size + line : line * size + i]);
+          expect(samples, everyElement(greaterThan(0)), reason: reason);
+          // At fractional scales, total alpha varies with subpixel placement.
+          if (size % _side != 0 && _side % size != 0) continue;
+          final coverage = alpha.reduce((a, b) => a + b);
           expect(coverage, closeTo(alpha.length * 255 / _side, size),
               reason: reason);
         }
