@@ -36,16 +36,27 @@ void main() {
           raster.checkStrokes);
     }
   }
-  test('rejects invalid scales and source hotspots', () async {
+  test('rejects invalid scales, DPRs and source hotspots', () async {
     final image = await createTestImage(width: 7, height: 19);
     addTearDown(image.dispose);
     const raster = _Raster(TargetPlatform.macOS, 1);
-    for (final scale in [0.0, -1.0, double.nan, double.infinity]) {
+    for (final value in [0.0, -1.0, double.nan, double.infinity]) {
       await expectLater(
-          raster.encode(image, ui.Offset.zero, scale), throwsArgumentError);
+          raster.encode(image, ui.Offset.zero, value), throwsArgumentError);
+      final invalidDpr = _Raster(raster.platform, value);
+      await expectLater(
+          invalidDpr.encode(image, ui.Offset.zero, 1), throwsArgumentError);
     }
-    await expectLater(
-        raster.encode(image, const ui.Offset(7, 0), 1), throwsArgumentError);
+    for (final hotSpot in [
+      const ui.Offset(-1, 0),
+      const ui.Offset(0, -1),
+      ui.Offset(image.width.toDouble(), 0),
+      ui.Offset(0, image.height.toDouble()),
+      const ui.Offset(double.nan, 0),
+      const ui.Offset(0, double.nan),
+    ]) {
+      await expectLater(raster.encode(image, hotSpot, 1), throwsArgumentError);
+    }
   });
   test('owns an image handle while asynchronous encoding is in progress',
       () async {

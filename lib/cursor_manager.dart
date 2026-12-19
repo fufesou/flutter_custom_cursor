@@ -47,8 +47,12 @@ class CursorManager {
   Future<String>? pendingRegistrationFor(String name) => _images[name]?.pending;
 
   /// Registers [image] at [scale] logical pixels per source pixel.
-  /// Use a new [name] when the image, scale or DPR changes.
-  /// After registration, call [deleteCursor] before reusing [name].
+  ///
+  /// While registration is pending, calls with the same [name] share the
+  /// first call's [Future]. Only the first call's arguments are used.
+  /// After success, registering [name] again fails with a [StateError] until
+  /// you call [deleteCursor]. Use a new [name] when the image, hotspot,
+  /// scale or DPR changes.
   Future<String> registerCursorImage({
     required String name,
     required ui.Image image,

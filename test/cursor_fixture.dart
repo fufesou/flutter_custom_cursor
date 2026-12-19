@@ -39,7 +39,16 @@ class CursorFixture {
   void show(MouseCursor cursor) =>
       mouse.handleDeviceCursorUpdate(device, null, [cursor]);
 
-  Completer<String> pauseCreation() => _response = Completer<String>();
+  Completer<String> pauseCreation() {
+    final response = Completer<String>();
+    _response = response;
+    addTearDown(() async {
+      if (response.isCompleted) return;
+      response.complete(cursorName);
+      await manager.deleteCursor(cursorName);
+    });
+    return response;
+  }
 
   Future<Object?> handle(MethodCall call) async {
     calls.add(call);
@@ -48,6 +57,7 @@ class CursorFixture {
       case create:
         if (!started.isCompleted) started.complete();
         final pending = _response;
+        _response = null;
         final result = pending == null ? name : await pending.future;
         if (result == name) names.add(name);
         return result;
@@ -87,11 +97,6 @@ Future<CursorFixture> setupCursors({bool recordSystem = false}) async {
     });
   }
   addTearDown(() async {
-    final response = fixture._response;
-    if (response != null && !response.isCompleted) {
-      response.complete(cursorName);
-      await manager.deleteCursor(cursorName);
-    }
     for (final name in fixture.names.toList()) {
       await manager.deleteCursor(name);
     }
