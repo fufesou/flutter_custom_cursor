@@ -48,6 +48,7 @@ class CursorManager {
 
   /// Registers [image] at [scale] logical pixels per source pixel.
   /// Use a new [name] when the image, scale or DPR changes.
+  /// After registration, call [deleteCursor] before reusing [name].
   Future<String> registerCursorImage({
     required String name,
     required ui.Image image,
@@ -59,8 +60,11 @@ class CursorManager {
       return Future.error(
           ArgumentError.value(name, 'name', 'Must not be empty.'));
     }
-    final pending = pendingRegistrationFor(name);
-    if (pending != null) return pending;
+    final existing = _images[name];
+    if (existing != null) {
+      return existing.pending ??
+          Future.error(StateError('Cursor "$name" is already registered.'));
+    }
 
     final registration = _ImageRegistration();
     _images[name] = registration;

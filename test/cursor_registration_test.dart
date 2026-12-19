@@ -23,6 +23,14 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   _activationTests();
   _failureTests();
+  cursorTest('a duplicate registration leaves the ready cursor usable',
+      (f) async {
+    await f.register();
+    final cursor = f.cursor();
+    await expectLater(f.register(), throwsStateError);
+    await _session(cursor).activate();
+    expect(f.methods, [create, activate]);
+  });
   for (final (wait, count) in [(false, 1), (true, 1), (true, 2)]) {
     cursorTest('recreate after $count deletions, native pending=$wait',
         (f) => _recreate(f, count, wait: wait));
