@@ -19,13 +19,14 @@ Future<ui.Image> _paint(ui.Rect rect,
   return picture.toImage(width, height).whenComplete(picture.dispose);
 }
 
-void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+void _scalingTests() {
   for (final platform in [
     TargetPlatform.macOS,
     TargetPlatform.linux,
     TargetPlatform.windows
   ]) {
+    test('$platform preserves the last row and column when shrinking',
+        _Raster(platform, 1).checkEdges);
     for (final dpr in [1.0, 1.25, 2.0]) {
       final raster = _Raster(platform, dpr);
       test('$platform DPR $dpr preserves the full image and hotspot',
@@ -36,6 +37,30 @@ void main() {
           raster.checkStrokes);
     }
   }
+  for (final (side, zoom, size, hot) in [
+    (34, 1.75, 60, 58),
+    (30, 0.849999, 25, 24),
+    (30, 0.85, 26, 25),
+    (30, 0.850001, 26, 25),
+  ]) {
+    test('Windows keeps size and hotspot across DPRs at zoom $zoom', () async {
+      final image = await createTestImage(width: side, height: side);
+      addTearDown(image.dispose);
+      final corner = ui.Offset(side - 1.0, side - 1.0);
+      for (final dpr in [1.0, 1.25, 1.5, 1.75, 2.0]) {
+        final args = await _Raster(TargetPlatform.windows, dpr)
+            .encode(image, corner, zoom / dpr);
+        expect((args['width'], args['height']), (size, size),
+            reason: 'DPR $dpr');
+        expect((args['hotX'], args['hotY']), (hot, hot), reason: 'DPR $dpr');
+      }
+    });
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  _scalingTests();
   test('rejects invalid scales, DPRs and source hotspots', () async {
     final image = await createTestImage(width: 7, height: 19);
     addTearDown(image.dispose);
@@ -161,6 +186,27 @@ class _Raster {
         expect(args['hotY'], corner.dy * h / height);
       } else {
         expect((args['hotX'], args['hotY']), (w - shortSide, h - shortSide));
+      }
+    }
+  }
+
+  Future<void> checkEdges() async {
+    const scale = 0.05;
+    for (final side in [255, 256, 257, 511, 512]) {
+      final edge = side - 1.0;
+      final size = (side * scale).round();
+      for (final stroke in [
+        ui.Rect.fromLTWH(edge, 0, 1, side.toDouble()),
+        ui.Rect.fromLTWH(0, edge, side.toDouble(), 1),
+      ]) {
+        final image =
+            await _paint(stroke, width: side, height: side, color: _white);
+        final args = await encode(image, ui.Offset(edge, edge), scale)
+            .whenComplete(image.dispose);
+        expect((args['width'], args['height']), (size, size));
+        final bytes = await pixels(args);
+        expect(bytes.last, closeTo(255 * size / side, 2),
+            reason: 'Last pixel of $stroke on a $side px cursor');
       }
     }
   }

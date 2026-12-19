@@ -25,8 +25,19 @@ class CursorData {
   }
 }
 
-// The registration itself is the token, including after creation finishes.
-class _ImageRegistration {
+// A failed activation changes Flutter's equality token, but cached cursors
+// still belong to the same registration until it is deleted.
+class _ActivationToken {
+  final _Registration registration;
+  _ActivationToken(this.registration);
+}
+
+class _Registration {
+  _Registration({required bool image}) {
+    if (image) token = _ActivationToken(this);
+  }
+
+  _ActivationToken? token;
   Future<String>? pending;
 }
 
@@ -39,17 +50,25 @@ class CursorManager {
 
   CursorManager._();
   static CursorManager instance = CursorManager._();
-  final _images = <String, _ImageRegistration>{};
+  final _registrations = <String, _Registration>{};
   final _pendingDeletions = <String, Future<void>>{};
 
-  Object? registrationTokenFor(String name) => _images[name];
+  Object? registrationTokenFor(String name) => _registrations[name]?.token;
 
-  Future<String>? pendingRegistrationFor(String name) => _images[name]?.pending;
+  bool isCurrentRegistration(String name, Object? token) {
+    final registration = _registrations[name];
+    if (token == null) return registration?.token == null;
+    return token is _ActivationToken &&
+        identical(token.registration, registration);
+  }
+
+  Future<String>? pendingRegistrationFor(String name) =>
+      _registrations[name]?.pending;
 
   /// Registers [image] at [scale] logical pixels per source pixel.
   ///
-  /// While registration is pending, calls with the same [name] share the
-  /// first call's [Future]. Only the first call's arguments are used.
+  /// Both registration APIs reserve [name]. While an image is pending, repeated
+  /// [registerCursorImage] calls share the first call's [Future] and arguments.
   /// After success, registering [name] again fails with a [StateError] until
   /// you call [deleteCursor]. Use a new [name] when the image, hotspot,
   /// scale or DPR changes.
@@ -60,29 +79,38 @@ class CursorManager {
     double scale = 1,
     double devicePixelRatio = 1,
   }) {
+    Future<Map<String, dynamic>> encode() => encodeCursorImage(
+          name: name,
+          image: image,
+          hotSpot: hotSpot,
+          scale: scale,
+          devicePixelRatio: devicePixelRatio,
+        );
+    return _register(name, encode, image: true);
+  }
+
+  Future<String> _register(
+      String name, Future<Map<String, dynamic>> Function() encode,
+      {required bool image}) {
     if (name.isEmpty) {
       return Future.error(
           ArgumentError.value(name, 'name', 'Must not be empty.'));
     }
-    final existing = _images[name];
+    final existing = _registrations[name];
     if (existing != null) {
-      return existing.pending ??
-          Future.error(StateError('Cursor "$name" is already registered.'));
+      final pending = existing.pending;
+      if (image && existing.token != null && pending != null) {
+        return pending;
+      }
+      return Future.error(StateError('Cursor "$name" is already registered.'));
     }
 
-    final registration = _ImageRegistration();
-    _images[name] = registration;
-    final encoded = encodeCursorImage(
-      name: name,
-      image: image,
-      hotSpot: hotSpot,
-      scale: scale,
-      devicePixelRatio: devicePixelRatio,
-    );
-    return registration.pending = _createImage(name, registration, encoded);
+    final registration = _Registration(image: image);
+    _registrations[name] = registration;
+    return registration.pending = _create(name, registration, encode());
   }
 
-  Future<String> _createImage(String name, _ImageRegistration registration,
+  Future<String> _create(String name, _Registration registration,
       Future<Map<String, dynamic>> encoded) async {
     // Capture the previous deletion before a new one can be queued.
     final deletion = _pendingDeletions[name];
@@ -99,7 +127,9 @@ class CursorManager {
       registration.pending = null;
       return name;
     } catch (_) {
-      if (identical(_images[name], registration)) _images.remove(name);
+      if (identical(_registrations[name], registration)) {
+        _registrations.remove(name);
+      }
       rethrow;
     }
   }
@@ -151,20 +181,16 @@ class CursorManager {
   ///
   /// static constexpr char kDeleteCustomCursorMethod[] =
   ///     "deleteCustomCursor/windows";
-  Future<String> registerCursor(CursorData data) async {
-    final cursorName = await _getMethodChannel()
-        .invokeMethod<String>(_getMethod(createCursorKey), data.toJson());
-    assert(cursorName == data.name);
-    return cursorName!;
-  }
+  Future<String> registerCursor(CursorData data) =>
+      _register(data.name, () async => data.toJson(), image: false);
 
   Future<void> deleteCursor(String name) {
-    final image = _images.remove(name);
-    if (image == null) {
+    final registration = _registrations.remove(name);
+    if (registration == null) {
       return _pendingDeletions[name] ?? _deleteNativeCursor(name);
     }
 
-    final deletion = _deleteNativeCursor(name, image.pending);
+    final deletion = _deleteNativeCursor(name, registration.pending);
     _pendingDeletions[name] = deletion;
     return deletion.whenComplete(() {
       if (identical(_pendingDeletions[name], deletion)) {
@@ -189,8 +215,19 @@ class CursorManager {
   }
 
   Future<void> setSystemCursor(String name) async {
-    await _getMethodChannel()
-        .invokeMethod(_getMethod(setCursorMethod), {"name": name});
+    final registration = _registrations[name];
+    final pending = registration?.pending;
+    if (pending != null) await pending;
+    try {
+      await _getMethodChannel()
+          .invokeMethod(_getMethod(setCursorMethod), {"name": name});
+    } catch (_) {
+      // Let Flutter retry on rebuild without recreating the native cursor.
+      if (registration != null && registration.token != null) {
+        registration.token = _ActivationToken(registration);
+      }
+      rethrow;
+    }
   }
 
   MethodChannel _getMethodChannel() {

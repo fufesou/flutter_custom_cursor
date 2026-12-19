@@ -2,6 +2,7 @@
 // ignore_for_file: invalid_use_of_protected_member
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -23,6 +24,12 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   _activationTests();
   _failureTests();
+  for (final pending in [false, true]) {
+    cursorTest('retry failed activation after rebuild, pending=$pending',
+        (f) => _retryActivation(f, pending: pending));
+  }
+  cursorTest('re-entering with the same cursor retries a failed activation',
+      (f) => _retryActivation(f, pending: false, reenter: true));
   cursorTest('a duplicate registration leaves the ready cursor usable',
       (f) async {
     await f.register();
@@ -134,6 +141,38 @@ void _failureTests() {
       expect(f.methods, invalid ? isEmpty : [create]);
     });
   }
+}
+
+Future<void> _retryActivation(CursorFixture f,
+    {required bool pending, bool reenter = false}) async {
+  final reports = _captureErrors();
+  final channel = Platform.isWindows
+      ? SystemChannels.mouseCursor
+      : const MethodChannel('flutter_custom_cursor');
+  final messenger = TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+  var failNextSet = true;
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    if (call.method == 'activateSystemCursor') return null;
+    final result = await f.handle(call);
+    if (failNextSet && call.method.startsWith(activate)) {
+      failNextSet = false;
+      throw PlatformException(code: 'set_failed');
+    }
+    return result;
+  });
+
+  final registered = f.register();
+  if (!pending) await registered;
+  final original = f.cursor();
+  f.show(original);
+  await registered;
+  await Future<void>.delayed(Duration.zero);
+  expect(reports.single.exception, isA<PlatformException>());
+  expect(reports.single.context?.toDescription(), contains('activating'));
+  if (reenter) f.show(SystemMouseCursors.basic);
+  f.show(reenter ? original : f.cursor());
+  f.show(reenter ? original : f.cursor());
+  expect(f.methods, [create, activate, activate]);
 }
 
 Future<void> _retry(CursorFixture f, int failures,

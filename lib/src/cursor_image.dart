@@ -35,10 +35,9 @@ Future<Map<String, dynamic>> encodeCursorImage({
   // GTK rounds sizes and hotspots in logical pixels before applying its scale.
   final linux = os == TargetPlatform.linux;
   final ratio = linux ? devicePixelRatio.ceilToDouble() : devicePixelRatio;
-  const minSize = 1;
   int pixels(int value) => linux
-      ? math.max(minSize, (value * scale).round()) * ratio.toInt()
-      : math.max(minSize, (value * scale * ratio).round());
+      ? _roundPixels(value * scale, os) * ratio.toInt()
+      : _roundPixels(value * (scale * ratio), os);
 
   double hotspot(double value, int size) {
     if (os == TargetPlatform.macOS) return value;
@@ -65,8 +64,37 @@ Future<Map<String, dynamic>> encodeCursorImage({
   }
 }
 
-// Record the image before the first await so the caller can dispose it immediately.
+int _roundPixels(double size, TargetPlatform platform) {
+  const minSize = 1;
+  // Dividing then multiplying by DPR can put a half-pixel just below the tie.
+  final tolerance =
+      platform == TargetPlatform.windows ? precisionErrorTolerance : 0.0;
+  return math.max(minSize, (size + tolerance).round());
+}
+
 Future<ui.Image> _rasterize(ui.Image image, ui.Rect source, ui.Rect target,
+    {required bool square}) async {
+  // Mipmaps halve both axes and can drop an odd last row or column. Fit the
+  // full image to a multiple of the coarsest sampling step before shrinking.
+  double align(double size, double output) {
+    final step = 1 << ((size / output).ceil() - 1).bitLength;
+    return (size / step).ceilToDouble() * step;
+  }
+
+  final aligned = ui.Rect.fromLTWH(0, 0, align(source.width, target.width),
+      align(source.height, target.height));
+  if (aligned == source) return _draw(image, source, target, square: square);
+
+  final fitted = await _draw(image, source, aligned, square: false);
+  try {
+    return await _draw(fitted, aligned, target, square: square);
+  } finally {
+    fitted.dispose();
+  }
+}
+
+// Record the image before the first await so the caller can dispose it immediately.
+Future<ui.Image> _draw(ui.Image image, ui.Rect source, ui.Rect target,
     {required bool square}) {
   final recorder = ui.PictureRecorder();
   // Bilinear minification can miss thin strokes between sample locations.

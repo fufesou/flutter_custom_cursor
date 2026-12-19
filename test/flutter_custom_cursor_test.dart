@@ -28,6 +28,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   _readyTests();
   _legacyTests();
+  _nameTests();
   for (final target in _Target.values) {
     testWidgets('pending cursor registration after pointer exit: $target',
         (tester) => tester.runAsync(() => _checkExit(tester, target)));
@@ -78,6 +79,34 @@ void _readyTests() {
     expect(f.methods, [create, delete, create]);
     f.show(f.cursor(name));
     expect(f.methods.last, activate);
+  });
+}
+
+void _nameTests() {
+  final name = _data.name;
+  Future<String> buffer() => manager.registerCursor(_data);
+  for (final bufferFirst in [true, false]) {
+    cursorTest(
+        'both APIs reserve a name until deletion, bufferFirst=$bufferFirst',
+        (f) async {
+      Future<String> image() => f.register(name: name);
+      final first = bufferFirst ? buffer : image;
+      final other = bufferFirst ? image : buffer;
+      final pending = first();
+      await expectLater(other(), throwsStateError);
+      await pending;
+      await expectLater(other(), throwsStateError);
+      expect(f.methods, [create]);
+      await manager.deleteCursor(name);
+      await other();
+      expect(f.methods, [create, delete, create]);
+    });
+  }
+  cursorTest('failed buffer creation releases its name', (f) async {
+    f.pauseCreation().complete('');
+    await expectLater(buffer(), throwsA(isA<PlatformException>()));
+    await f.register(name: name);
+    expect(f.methods, [create, create]);
   });
 }
 

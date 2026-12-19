@@ -39,8 +39,7 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
   bool _disposed = false;
 
   _FlutterCustomMemoryImageCursorSession(
-      FlutterCustomMemoryImageCursor cursor, int device)
-      : super(cursor, device);
+      FlutterCustomMemoryImageCursor super.cursor, super.device);
 
   @override
   FlutterCustomMemoryImageCursor get cursor =>
@@ -51,15 +50,31 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
     if (_disposed) return;
     final manager = CursorManager.instance;
     final name = cursor.key.toString();
-    final token = manager.registrationTokenFor(name);
-    if (cursor.registrationToken != null &&
-        !identical(cursor.registrationToken, token)) {
-      return;
-    }
-    // Keep ready cursors in channel order with a subsequent delete.
+    final token =
+        cursor.registrationToken ?? manager.registrationTokenFor(name);
+    if (!manager.isCurrentRegistration(name, token)) return;
     final pending = manager.pendingRegistrationFor(name);
-    if (pending == null) return manager.setSystemCursor(name);
+    var action = 'registering';
+    try {
+      // Ready cursors must reach the channel before a subsequent delete.
+      if (pending != null) {
+        await _waitForRegistration(pending);
+        if (_disposed || !manager.isCurrentRegistration(name, token)) return;
+      }
+      action = 'activating';
+      await manager.setSystemCursor(name);
+    } catch (error, stackTrace) {
+      // Flutter does not await activation, so report this error explicitly.
+      FlutterError.reportError(FlutterErrorDetails(
+        exception: error,
+        stack: stackTrace,
+        library: 'flutter_custom_cursor',
+        context: ErrorDescription('while $action cursor "$name"'),
+      ));
+    }
+  }
 
+  Future<void> _waitForRegistration(Future<void> pending) {
     final router = GestureBinding.instance.pointerRouter;
     // Flutter drops removed-pointer sessions without calling dispose().
     void onPointerEvent(PointerEvent event) {
@@ -67,24 +82,7 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
     }
 
     router.addGlobalRoute(onPointerEvent);
-    try {
-      await pending;
-    } catch (error, stackTrace) {
-      // Flutter does not await activation, so report this error explicitly.
-      FlutterError.reportError(FlutterErrorDetails(
-        exception: error,
-        stack: stackTrace,
-        library: 'flutter_custom_cursor',
-        context: ErrorDescription(
-            'while registering cursor "${cursor.key}" for activation'),
-      ));
-      return;
-    } finally {
-      router.removeGlobalRoute(onPointerEvent);
-    }
-    if (!_disposed && identical(token, manager.registrationTokenFor(name))) {
-      await manager.setSystemCursor(name);
-    }
+    return pending.whenComplete(() => router.removeGlobalRoute(onPointerEvent));
   }
 
   @override

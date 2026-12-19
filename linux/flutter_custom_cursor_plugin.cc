@@ -3,6 +3,9 @@
 #include <flutter_linux/flutter_linux.h>
 #include <gtk/gtk.h>
 #include <gdk/gdk.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 #include <sys/utsname.h>
 #include <vector>
 #include <string>
@@ -103,10 +106,16 @@ static GdkCursor* create_image_cursor(GdkDisplay* display, GdkPixbuf* pixbuf,
   cairo_surface_t* surface = gdk_cairo_surface_create_from_pixbuf(pixbuf, scale, nullptr);
   GdkCursor* cursor = nullptr;
   if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
-    // GDK takes logical hotspots, while the incoming coordinates are in pixels.
+    double hotspot_scale = ratio;
+#ifdef GDK_WINDOWING_WAYLAND
+    // Before GTK 3.24.35, Wayland divides surface hotspots by the scale itself.
+    if (GDK_IS_WAYLAND_DISPLAY(display) && gtk_check_version(3, 24, 35) != nullptr) {
+      hotspot_scale = 1;
+    }
+#endif
     cursor = gdk_cursor_new_from_surface(display, surface,
-        std::min(std::round(hot_x / ratio), width / ratio - 1),
-        std::min(std::round(hot_y / ratio), height / ratio - 1));
+        std::min(std::round(hot_x / hotspot_scale), width / hotspot_scale - 1),
+        std::min(std::round(hot_y / hotspot_scale), height / hotspot_scale - 1));
   }
   cairo_surface_destroy(surface);
   return cursor;
