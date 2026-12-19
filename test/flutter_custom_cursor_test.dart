@@ -10,7 +10,9 @@ import 'package:flutter_custom_cursor/cursor_manager.dart';
 import 'cursor_fixture.dart';
 
 const _bytesPerPixel = 4;
-final _data = CursorData()
+final _data = _bufferCursor();
+
+CursorData _bufferCursor() => CursorData()
   ..name = 'legacy'
   ..buffer = Uint8List(_bytesPerPixel)
   ..width = 1
@@ -28,6 +30,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   _readyTests();
   _legacyTests();
+  _pendingBufferTests();
+  _pendingActivationTests();
   _nameTests();
   for (final target in _Target.values) {
     testWidgets('pending cursor registration after pointer exit: $target',
@@ -148,6 +152,80 @@ void _legacyTests() {
         ['$create$suffix', '$activate$suffix', '$delete$suffix']);
     expect(f.calls.first.arguments, _data.toJson());
   });
+}
+
+void _pendingBufferTests() {
+  final name = _data.name;
+  for (final replace in [false, true]) {
+    test('delete a pending buffer cursor, replace=$replace', () async {
+      final f = await setupCursors(recordSystem: true);
+      final reply = f.pauseCreation();
+      final first = manager.registerCursor(_data);
+      await f.started.future;
+      f.show(f.cursor(name));
+      final deletion = manager.deleteCursor(name);
+      final next = replace ? f.pauseCreation() : null;
+      final second = replace ? manager.registerCursor(_data) : null;
+      reply.complete(name);
+      await Future.wait([first, deletion]);
+      if (next != null) {
+        // Leave the region while the replacement is still being created.
+        await Future<void>.delayed(Duration.zero);
+        f.show(SystemMouseCursors.basic);
+        next.complete(name);
+        await second;
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(f.methods, [
+        create,
+        delete,
+        if (replace) ...[create, 'activateSystemCursor']
+      ]);
+    });
+  }
+
+  cursorTest('registration snapshots the buffer before it can be reused',
+      (f) async {
+    final data = _bufferCursor();
+    final first = manager.registerCursor(data);
+    data.buffer[0] = 1;
+    await first;
+    expect(f.calls.single.arguments['buffer'][0], 0);
+  });
+}
+
+void _pendingActivationTests() {
+  cursorTest('deletion cancels a pending direct activation', (f) async {
+    final reply = f.pauseCreation();
+    final creation = f.register();
+    await f.started.future;
+    final activation = manager.setSystemCursor(cursorName);
+    final deletion = manager.deleteCursor(cursorName);
+    reply.complete(cursorName);
+    await Future.wait([creation, activation, deletion]);
+    expect(f.methods, [create, delete]);
+  });
+
+  for (final session in [false, true]) {
+    cursorTest('a later direct set wins, pending session=$session', (f) async {
+      await f.register(name: 'ready');
+      final reply = f.pauseCreation();
+      final creation = f.register();
+      Future<void>? activation;
+      if (session) {
+        f.show(f.cursor());
+      } else {
+        activation = manager.setSystemCursor(cursorName);
+      }
+      await manager.setSystemCursor('ready');
+      reply.complete(cursorName);
+      await creation;
+      await activation;
+      await Future<void>.delayed(Duration.zero);
+      final sets = f.calls.where((call) => call.method.startsWith(activate));
+      expect(sets.map((call) => call.arguments['name']), ['ready']);
+    });
+  }
 }
 
 Future<void> _checkExit(WidgetTester tester, _Target target) async {

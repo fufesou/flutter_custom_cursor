@@ -52,6 +52,7 @@ class CursorManager {
   static CursorManager instance = CursorManager._();
   final _registrations = <String, _Registration>{};
   final _pendingDeletions = <String, Future<void>>{};
+  int _lastSetRequest = 0;
 
   Object? registrationTokenFor(String name) => _registrations[name]?.token;
 
@@ -182,7 +183,10 @@ class CursorManager {
   /// static constexpr char kDeleteCustomCursorMethod[] =
   ///     "deleteCustomCursor/windows";
   Future<String> registerCursor(CursorData data) =>
-      _register(data.name, () async => data.toJson(), image: false);
+      _register(data.name, () async {
+        // The caller may reuse the buffer before the channel encodes it.
+        return data.toJson()..['buffer'] = Uint8List.fromList(data.buffer);
+      }, image: false);
 
   Future<void> deleteCursor(String name) {
     final registration = _registrations.remove(name);
@@ -214,10 +218,22 @@ class CursorManager {
         .invokeMethod(_getMethod(deleteCursorMethod), {"name": name});
   }
 
-  Future<void> setSystemCursor(String name) async {
+  /// Only the latest request may activate after waiting for registration.
+  /// A Flutter session can use [canActivate] to cancel when it leaves the region.
+  Future<void> setSystemCursor(String name,
+      {bool Function()? canActivate}) async {
     final registration = _registrations[name];
     final pending = registration?.pending;
-    if (pending != null) await pending;
+    final request = ++_lastSetRequest;
+    // Ready cursors must reach the channel before a subsequent delete.
+    if (pending != null) {
+      await pending;
+      if (request != _lastSetRequest ||
+          !identical(registration, _registrations[name])) {
+        return;
+      }
+    }
+    if (canActivate != null && !canActivate()) return;
     try {
       await _getMethodChannel()
           .invokeMethod(_getMethod(setCursorMethod), {"name": name});

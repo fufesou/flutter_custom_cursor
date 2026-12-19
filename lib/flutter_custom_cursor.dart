@@ -50,19 +50,24 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
     if (_disposed) return;
     final manager = CursorManager.instance;
     final name = cursor.key.toString();
-    final token =
-        cursor.registrationToken ?? manager.registrationTokenFor(name);
-    if (!manager.isCurrentRegistration(name, token)) return;
-    final pending = manager.pendingRegistrationFor(name);
+    final token = cursor.registrationToken;
+    if (token != null && !manager.isCurrentRegistration(name, token)) return;
+
+    // Flutter drops removed-pointer sessions without calling dispose().
+    void onPointerEvent(PointerEvent event) {
+      if (event is PointerRemovedEvent && event.device == device) dispose();
+    }
+
+    final router = manager.pendingRegistrationFor(name) == null
+        ? null
+        : GestureBinding.instance.pointerRouter;
+    router?.addGlobalRoute(onPointerEvent);
     var action = 'registering';
     try {
-      // Ready cursors must reach the channel before a subsequent delete.
-      if (pending != null) {
-        await _waitForRegistration(pending);
-        if (_disposed || !manager.isCurrentRegistration(name, token)) return;
-      }
-      action = 'activating';
-      await manager.setSystemCursor(name);
+      await manager.setSystemCursor(name, canActivate: () {
+        action = 'activating';
+        return !_disposed;
+      });
     } catch (error, stackTrace) {
       // Flutter does not await activation, so report this error explicitly.
       FlutterError.reportError(FlutterErrorDetails(
@@ -71,18 +76,9 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
         library: 'flutter_custom_cursor',
         context: ErrorDescription('while $action cursor "$name"'),
       ));
+    } finally {
+      router?.removeGlobalRoute(onPointerEvent);
     }
-  }
-
-  Future<void> _waitForRegistration(Future<void> pending) {
-    final router = GestureBinding.instance.pointerRouter;
-    // Flutter drops removed-pointer sessions without calling dispose().
-    void onPointerEvent(PointerEvent event) {
-      if (event is PointerRemovedEvent && event.device == device) dispose();
-    }
-
-    router.addGlobalRoute(onPointerEvent);
-    return pending.whenComplete(() => router.removeGlobalRoute(onPointerEvent));
   }
 
   @override
