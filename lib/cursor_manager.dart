@@ -53,6 +53,10 @@ class CursorManager {
   final _registrations = <String, _Registration>{};
   final _pendingDeletions = <String, Future<void>>{};
   int _lastSetRequest = 0;
+  int _waitingActivations = 0;
+  // Keep one request per device only while a registration is pending.
+  // The null key represents an explicit setSystemCursor call.
+  final _activeRequests = <int?, int>{};
 
   Object? registrationTokenFor(String name) => _registrations[name]?.token;
 
@@ -218,22 +222,42 @@ class CursorManager {
         .invokeMethod(_getMethod(deleteCursorMethod), {"name": name});
   }
 
-  /// Only the latest request may activate after waiting for registration.
-  /// A Flutter session can use [canActivate] to cancel when it leaves the region.
+  /// Stop giving [device] precedence over cursors waiting for registration.
+  void releasePointer(int device) {
+    _activeRequests.remove(device);
+  }
+
+  /// Direct requests supersede all earlier requests. Flutter sessions only
+  /// supersede another pointer while their cursor is active.
   Future<void> setSystemCursor(String name,
-      {bool Function()? canActivate}) async {
+      {int? device, bool Function()? canActivate}) async {
     final registration = _registrations[name];
     final pending = registration?.pending;
     final request = ++_lastSetRequest;
     // Ready cursors must reach the channel before a subsequent delete.
     if (pending != null) {
-      await pending;
-      if (request != _lastSetRequest ||
-          !identical(registration, _registrations[name])) {
-        return;
+      if (device == null) _activeRequests[null] = request;
+      _waitingActivations++;
+      try {
+        await pending;
+        final superseded = device == null
+            ? request != _lastSetRequest
+            : _activeRequests.values.any((id) => id > request);
+        if (superseded || !identical(registration, _registrations[name])) {
+          return;
+        }
+      } finally {
+        _waitingActivations--;
+        if (_waitingActivations == 0) _activeRequests.clear();
       }
     }
-    if (canActivate != null && !canActivate()) return;
+    if (canActivate?.call() == false) return;
+    if (_waitingActivations > 0) _activeRequests[device] = request;
+    await _setNativeCursor(name, registration);
+  }
+
+  Future<void> _setNativeCursor(
+      String name, _Registration? registration) async {
     try {
       await _getMethodChannel()
           .invokeMethod(_getMethod(setCursorMethod), {"name": name});

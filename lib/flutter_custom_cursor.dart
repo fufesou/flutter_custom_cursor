@@ -53,9 +53,12 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
     final token = cursor.registrationToken;
     if (token != null && !manager.isCurrentRegistration(name, token)) return;
 
-    // Flutter drops removed-pointer sessions without calling dispose().
+    // Flutter drops removed pointers without calling dispose(). A newer
+    // pointer may have finished activating and stopped listening already.
     void onPointerEvent(PointerEvent event) {
-      if (event is PointerRemovedEvent && event.device == device) dispose();
+      if (event is! PointerRemovedEvent) return;
+      if (event.device == device) _disposed = true;
+      manager.releasePointer(event.device);
     }
 
     final router = manager.pendingRegistrationFor(name) == null
@@ -64,7 +67,7 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
     router?.addGlobalRoute(onPointerEvent);
     var action = 'registering';
     try {
-      await manager.setSystemCursor(name, canActivate: () {
+      await manager.setSystemCursor(name, device: device, canActivate: () {
         action = 'activating';
         return !_disposed;
       });
@@ -82,5 +85,8 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
   }
 
   @override
-  void dispose() => _disposed = true;
+  void dispose() {
+    _disposed = true;
+    CursorManager.instance.releasePointer(device);
+  }
 }
