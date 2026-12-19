@@ -209,9 +209,13 @@ static void flutter_custom_cursor_plugin_handle_method_call(
   }
   else if (strcmp(method, "setCustomCursor") == 0)
   {
-    auto args = fl_method_call_get_args(method_call); 
-    set_custom_cursor(self, args);
-    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+    auto args = fl_method_call_get_args(method_call);
+    if (set_custom_cursor(self, args)) {
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+    } else {
+      response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+          "cursor_not_found", "Cursor is not registered.", nullptr));
+    }
   }
   else if (strcmp(method, "deleteCustomCursor") == 0)
   {
