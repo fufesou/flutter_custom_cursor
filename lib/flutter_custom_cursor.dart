@@ -56,9 +56,12 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
     // Flutter drops removed pointers without calling dispose(). A newer
     // pointer may have finished activating and stopped listening already.
     void onPointerEvent(PointerEvent event) {
-      if (event is! PointerRemovedEvent) return;
-      if (event.device == device) _disposed = true;
-      manager.releasePointer(event.device);
+      if (event is PointerRemovedEvent) {
+        if (event.device == device) _disposed = true;
+        manager.releasePointer(event.device, removed: true);
+      } else {
+        manager.trackPointer(event.device);
+      }
     }
 
     final router = manager.pendingRegistrationFor(name) == null

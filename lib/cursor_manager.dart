@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 
+import 'src/cursor_activation.dart';
 import 'src/cursor_image.dart';
 
 class CursorData {
@@ -52,11 +53,7 @@ class CursorManager {
   static CursorManager instance = CursorManager._();
   final _registrations = <String, _Registration>{};
   final _pendingDeletions = <String, Future<void>>{};
-  int _lastSetRequest = 0;
-  int _waitingActivations = 0;
-  // Keep one request per device only while a registration is pending.
-  // The null key represents an explicit setSystemCursor call.
-  final _activeRequests = <int?, int>{};
+  final _activations = CursorActivationOrder();
 
   Object? registrationTokenFor(String name) => _registrations[name]?.token;
 
@@ -133,7 +130,7 @@ class CursorManager {
       return name;
     } catch (_) {
       if (identical(_registrations[name], registration)) {
-        _registrations.remove(name);
+        _removeRegistration(name);
       }
       rethrow;
     }
@@ -192,8 +189,14 @@ class CursorManager {
         return data.toJson()..['buffer'] = Uint8List.fromList(data.buffer);
       }, image: false);
 
-  Future<void> deleteCursor(String name) {
+  _Registration? _removeRegistration(String name) {
     final registration = _registrations.remove(name);
+    if (registration != null) _activations.invalidate(registration);
+    return registration;
+  }
+
+  Future<void> deleteCursor(String name) {
+    final registration = _removeRegistration(name);
     if (registration == null) {
       return _pendingDeletions[name] ?? _deleteNativeCursor(name);
     }
@@ -222,38 +225,24 @@ class CursorManager {
         .invokeMethod(_getMethod(deleteCursorMethod), {"name": name});
   }
 
-  /// Stop giving [device] precedence over cursors waiting for registration.
-  void releasePointer(int device) {
-    _activeRequests.remove(device);
-  }
+  void trackPointer(int device) => _activations.trackPointer(device);
 
-  /// Direct requests supersede all earlier requests. Flutter sessions only
-  /// supersede another pointer while their cursor is active.
+  void releasePointer(int device, {bool removed = false}) =>
+      _activations.releasePointer(device, removed: removed);
+
+  /// A later direct call or a newer pointer still present takes precedence.
   Future<void> setSystemCursor(String name,
-      {int? device, bool Function()? canActivate}) async {
+      {int? device, bool Function()? canActivate}) {
     final registration = _registrations[name];
-    final pending = registration?.pending;
-    final request = ++_lastSetRequest;
-    // Ready cursors must reach the channel before a subsequent delete.
-    if (pending != null) {
-      if (device == null) _activeRequests[null] = request;
-      _waitingActivations++;
-      try {
-        await pending;
-        final superseded = device == null
-            ? request != _lastSetRequest
-            : _activeRequests.values.any((id) => id > request);
-        if (superseded || !identical(registration, _registrations[name])) {
-          return;
-        }
-      } finally {
-        _waitingActivations--;
-        if (_waitingActivations == 0) _activeRequests.clear();
-      }
-    }
-    if (canActivate?.call() == false) return;
-    if (_waitingActivations > 0) _activeRequests[device] = request;
-    await _setNativeCursor(name, registration);
+    return _activations.run(
+      device: device,
+      registration: registration,
+      pending: registration?.pending,
+      canActivate: () =>
+          identical(registration, _registrations[name]) &&
+          (canActivate?.call() ?? true),
+      activate: () => _setNativeCursor(name, registration),
+    );
   }
 
   Future<void> _setNativeCursor(
