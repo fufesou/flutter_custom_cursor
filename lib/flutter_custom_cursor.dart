@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_custom_cursor/cursor_manager.dart';
 
@@ -53,21 +52,6 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
     final token = cursor.registrationToken;
     if (token != null && !manager.isCurrentRegistration(name, token)) return;
 
-    // Flutter drops removed pointers without calling dispose(). A newer
-    // pointer may have finished activating and stopped listening already.
-    void onPointerEvent(PointerEvent event) {
-      if (event is PointerRemovedEvent) {
-        if (event.device == device) _disposed = true;
-        manager.releasePointer(event.device, removed: true);
-      } else {
-        manager.trackPointer(event.device);
-      }
-    }
-
-    final router = manager.pendingRegistrationFor(name) == null
-        ? null
-        : GestureBinding.instance.pointerRouter;
-    router?.addGlobalRoute(onPointerEvent);
     var action = 'registering';
     try {
       await manager.setSystemCursor(name, device: device, canActivate: () {
@@ -82,8 +66,6 @@ class _FlutterCustomMemoryImageCursorSession extends MouseCursorSession {
         library: 'flutter_custom_cursor',
         context: ErrorDescription('while $action cursor "$name"'),
       ));
-    } finally {
-      router?.removeGlobalRoute(onPointerEvent);
     }
   }
 

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'cursor_fixture.dart';
@@ -14,12 +16,73 @@ enum _Outcome { rejected, removedBeforeReply, replaced, accepted }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final removed in [false, true]) {
+    final reason = removed ? 'pen removal' : 'pen registration failure';
+    cursorTest('direct activation resumes after $reason',
+        (f) => _resumeDirect(f, removed: removed));
+    testWidgets(
+        'cached cursor changes to text, mouse removed=$removed',
+        (tester) =>
+            tester.runAsync(() => _cachedToText(tester, removed: removed)));
+  }
   for (final cached in [false, true]) {
     for (final outcome in _Outcome.values) {
-      cursorTest('overlapping pen activation: ${outcome.name}, cached=$cached',
-          (f) => _overlap(f, outcome, cached: cached));
+      for (final direct in [false, true]) {
+        cursorTest(
+            'overlapping pen activation: ${outcome.name}, cached=$cached, direct=$direct',
+            (f) => _overlap(f, outcome,
+                cached: cached, mouseDevice: direct ? null : device));
+      }
     }
   }
+}
+
+Future<void> _cachedToText(WidgetTester tester, {required bool removed}) async {
+  final f = await setupCursors(recordSystem: true);
+  final reply = f.pauseCreation();
+  final creation = f.register();
+  await f.started.future;
+  await f.register(name: 'ready');
+  final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+  await tester.pumpWidget(const MouseRegion(cursor: SystemMouseCursors.basic));
+  await mouse.addPointer();
+
+  // A rebuild assigns the cached cursor without another pointer event.
+  final direct = manager.setSystemCursor(cursorName);
+  await tester.pumpWidget(Row(
+    textDirection: TextDirection.ltr,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Expanded(child: MouseRegion(cursor: f.cursor('ready'))),
+      const Expanded(child: MouseRegion(cursor: SystemMouseCursors.text)),
+    ],
+  ));
+  await tester.pump();
+  await mouse.moveTo(tester.getCenter(find.byType(MouseRegion).last));
+  expect(f.calls.last.arguments['kind'], 'text');
+  if (removed) await mouse.removePointer();
+
+  reply.complete(cursorName);
+  await Future.wait([creation, direct]);
+  if (!removed) await mouse.removePointer();
+  expect(_sets(f), ['ready', if (removed) cursorName]);
+}
+
+Future<void> _resumeDirect(CursorFixture f, {required bool removed}) async {
+  final mouseReply = f.pauseCreation();
+  final mouseReady = f.register();
+  await f.started.future;
+  final direct = manager.setSystemCursor(cursorName);
+  final penReply = f.pauseCreation();
+  final penReady = f.register(name: _pen);
+  final pen = manager.setSystemCursor(_pen, device: _penDevice);
+  if (removed) manager.releasePointer(_penDevice, removed: true);
+  final result = removed ? completes : throwsA(isA<PlatformException>());
+  penReply.complete(removed ? _pen : '');
+  await Future.wait([expectLater(penReady, result), expectLater(pen, result)]);
+  mouseReply.complete(cursorName);
+  await Future.wait([mouseReady, direct]);
+  expect(_sets(f), [cursorName]);
 }
 
 Completer<bool> _pausePenActivation(CursorFixture f) {
@@ -46,7 +109,7 @@ List<Object?> _sets(CursorFixture f) => f.calls
     .toList();
 
 Future<void> _overlap(CursorFixture f, _Outcome outcome,
-    {required bool cached}) async {
+    {required bool cached, required int? mouseDevice}) async {
   final reply = _pausePenActivation(f);
   final mouseCreation = f.pauseCreation();
   final mouseReady = f.register();
@@ -57,7 +120,7 @@ Future<void> _overlap(CursorFixture f, _Outcome outcome,
   final penReady = f.register(name: _pen);
   if (cached) await penReady;
 
-  final mouse = manager.setSystemCursor(cursorName, device: device);
+  final mouse = manager.setSystemCursor(cursorName, device: mouseDevice);
   final pen = manager.setSystemCursor(_pen, device: _penDevice);
   if (!replaced) {
     mouseCreation.complete(cursorName);

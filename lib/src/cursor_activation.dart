@@ -1,16 +1,39 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
+
 /// Orders competing activations while a cursor is waiting for registration.
 class CursorActivationOrder {
   int _lastRequest = 0;
   final _waiting = <int>{};
-  // The null key represents a direct setSystemCursor call.
+  // Direct calls replace each other at the null key.
   final _requests = <int?, ({int id, Object? registration})>{};
   final _routedPointers = <int>{};
   Completer<void>? _priorityChanged;
 
+  void _handlePointerEvent(PointerEvent event) {
+    final device = event.device;
+    // Flutter drops removed pointers without disposing their cursor sessions.
+    if (event is PointerRemovedEvent) {
+      releasePointer(device, removed: true);
+      return;
+    }
+    // Entering a system cursor region directly creates no plugin session.
+    if (event is PointerAddedEvent &&
+        (event.kind == PointerDeviceKind.mouse ||
+            event.kind == PointerDeviceKind.stylus) &&
+        !_requests.containsKey(device)) {
+      _recordSystemCursor(device);
+    }
+    trackPointer(device);
+  }
+
   void trackPointer(int device) {
     if (_requests.containsKey(device)) _routedPointers.add(device);
+  }
+
+  void _recordSystemCursor(int device) {
+    _requests[device] = (id: ++_lastRequest, registration: null);
   }
 
   void invalidate(Object registration) {
@@ -24,11 +47,14 @@ class CursorActivationOrder {
   void releasePointer(int device, {required bool removed}) {
     if (_waiting.isEmpty) return;
     if (removed) _routedPointers.remove(device);
-    // Flutter disposes the previous session before activating a system cursor.
-    // A cached session that predates the wait has no entry in _requests.
+    // Flutter can replace a session on rebuild without routing a pointer event.
+    // A pending direct call must still respect the new system cursor.
+    final directPending = _waiting.contains(_requests[null]?.id);
     if (!removed &&
-        (_routedPointers.contains(device) || !_requests.containsKey(device))) {
-      _requests[device] = (id: ++_lastRequest, registration: null);
+        (directPending ||
+            _routedPointers.contains(device) ||
+            !_requests.containsKey(device))) {
+      _recordSystemCursor(device);
     } else {
       _requests.remove(device);
     }
@@ -41,7 +67,7 @@ class CursorActivationOrder {
   }
 
   bool _blocked(int? device, int request) {
-    if (device == null || _requests[device]?.id != request) return false;
+    if (_requests[device]?.id != request) return false;
     final direct = _requests[null];
     if (direct != null && direct.id > request) return false;
     return _requests.values
@@ -49,7 +75,6 @@ class CursorActivationOrder {
   }
 
   bool _isCurrent(int? device, int request) {
-    if (device == null) return request == _lastRequest;
     return _requests[device]?.id == request &&
         _requests.values.every((other) => other.id <= request);
   }
@@ -61,6 +86,8 @@ class CursorActivationOrder {
     _waiting.remove(request);
     _wakeWaiters();
     if (_waiting.isEmpty) {
+      GestureBinding.instance.pointerRouter
+          .removeGlobalRoute(_handlePointerEvent);
       _requests.clear();
       _routedPointers.clear();
     }
@@ -80,6 +107,10 @@ class CursorActivationOrder {
       if (_waiting.isEmpty) return activate();
     }
 
+    // A direct call can be the only pending request during a region change.
+    if (_waiting.isEmpty) {
+      GestureBinding.instance.pointerRouter.addGlobalRoute(_handlePointerEvent);
+    }
     _requests[device] = (id: request, registration: registration);
     _waiting.add(request);
     _wakeWaiters();
