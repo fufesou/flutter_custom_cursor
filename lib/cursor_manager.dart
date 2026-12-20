@@ -238,9 +238,9 @@ class CursorManager {
       device: device,
       registration: registration,
       pending: registration?.pending,
-      canActivate: () =>
-          identical(registration, _registrations[name]) &&
-          (canActivate?.call() ?? true),
+      isRegistrationCurrent: () =>
+          identical(registration, _registrations[name]),
+      canActivate: canActivate,
       activate: () => _setNativeCursor(name, registration),
     );
   }

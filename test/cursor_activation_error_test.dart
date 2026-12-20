@@ -16,6 +16,34 @@ enum _Outcome { rejected, removedBeforeReply, replaced, accepted }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  cursorTest('deleting a blocked direct request releases its caller',
+      (f) async {
+    final mouseReply = f.pauseCreation();
+    final mouseReady = f.register();
+    await f.started.future;
+    var finished = false;
+    final direct = manager.setSystemCursor(cursorName).whenComplete(() {
+      finished = true;
+    });
+    final penReply = f.pauseCreation();
+    final penReady = f.register(name: _pen);
+    final pen = manager.setSystemCursor(_pen, device: _penDevice);
+
+    mouseReply.complete(cursorName);
+    await mouseReady;
+    await Future<void>.delayed(Duration.zero);
+    final beforeDeletion = finished;
+    await manager.deleteCursor(cursorName);
+    await Future<void>.delayed(Duration.zero);
+    final afterDeletion = finished;
+
+    // Settle both registrations before asserting, even on a failing revision.
+    penReply.complete(_pen);
+    await Future.wait([direct, penReady, pen]);
+    expect(beforeDeletion, isFalse);
+    expect(afterDeletion, isTrue);
+    expect(_sets(f), [_pen]);
+  });
   for (final removed in [false, true]) {
     final reason = removed ? 'pen removal' : 'pen registration failure';
     cursorTest('direct activation resumes after $reason',
@@ -120,7 +148,13 @@ Future<void> _overlap(CursorFixture f, _Outcome outcome,
   final penReady = f.register(name: _pen);
   if (cached) await penReady;
 
-  final mouse = manager.setSystemCursor(cursorName, device: mouseDevice);
+  final checks = <bool>[];
+  final mouse =
+      manager.setSystemCursor(cursorName, device: mouseDevice, canActivate: () {
+    final ready = manager.pendingRegistrationFor(_pen) == null;
+    checks.add(ready);
+    return ready;
+  });
   final pen = manager.setSystemCursor(_pen, device: _penDevice);
   if (!replaced) {
     mouseCreation.complete(cursorName);
@@ -147,6 +181,7 @@ Future<void> _overlap(CursorFixture f, _Outcome outcome,
   if (replaced) mouseCreation.complete(cursorName);
   await Future.wait([mouseReady, mouse]);
   expect(beforeReply, [_pen]);
+  expect(checks, [if (!replaced && !accepted) true]);
   expect(_sets(f),
       [_pen, if (replaced) _replacement else if (!accepted) cursorName]);
 }

@@ -97,12 +97,16 @@ class CursorActivationOrder {
     required int? device,
     required Object? registration,
     required Future<String>? pending,
-    required bool Function() canActivate,
+    required bool Function() isRegistrationCurrent,
     required Future<void> Function() activate,
+    bool Function()? canActivate,
   }) async {
+    bool canSetCursor() =>
+        isRegistrationCurrent() && (canActivate?.call() ?? true);
+
     final request = ++_lastRequest;
     if (pending == null) {
-      if (!canActivate()) return;
+      if (!canSetCursor()) return;
       // Ready cursors must reach the channel before a subsequent delete.
       if (_waiting.isEmpty) return activate();
     }
@@ -119,9 +123,11 @@ class CursorActivationOrder {
       if (pending != null) {
         await pending;
         while (_blocked(device, request)) {
+          // A deleted direct request still supersedes older requests.
+          if (!isRegistrationCurrent()) return;
           await (_priorityChanged ??= Completer<void>()).future;
         }
-        if (!_isCurrent(device, request) || !canActivate()) return;
+        if (!_isCurrent(device, request) || !canSetCursor()) return;
       }
       // Keep older pointers eligible until the platform confirms activation.
       await activate();
