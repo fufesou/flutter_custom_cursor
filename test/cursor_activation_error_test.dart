@@ -16,6 +16,7 @@ enum _Outcome { rejected, removedBeforeReply, replaced, accepted }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  _declinedRequestTests();
   cursorTest('deleting a blocked direct request releases its caller',
       (f) async {
     final mouseReply = f.pauseCreation();
@@ -65,7 +66,39 @@ void main() {
   }
 }
 
-Future<void> _cachedToText(WidgetTester tester, {required bool removed}) async {
+void _declinedRequestTests() {
+  testWidgets(
+      'declined cached device request preserves the text cursor',
+      (tester) => tester.runAsync(
+          () => _cachedToText(tester, removed: false, declineCached: true)));
+  for (final pending in [false, true]) {
+    cursorTest(
+        'declined direct request supersedes the previous one, '
+        'pending=$pending', (f) async {
+      final firstReply = f.pauseCreation();
+      final firstReady = f.register();
+      await f.started.future;
+      final first = manager.setSystemCursor(cursorName);
+      final secondReply = pending ? f.pauseCreation() : null;
+      final secondReady = f.register(name: 'second');
+      if (!pending) await secondReady;
+      var checks = 0;
+      final second = manager.setSystemCursor('second', canActivate: () {
+        checks++;
+        return false;
+      });
+      secondReply?.complete('second');
+      await Future.wait([second, secondReady]);
+      firstReply.complete(cursorName);
+      await Future.wait([firstReady, first]);
+      expect(checks, 1);
+      expect(_sets(f), isEmpty);
+    });
+  }
+}
+
+Future<void> _cachedToText(WidgetTester tester,
+    {required bool removed, bool declineCached = false}) async {
   final f = await setupCursors(recordSystem: true);
   final reply = f.pauseCreation();
   final creation = f.register();
@@ -88,6 +121,11 @@ Future<void> _cachedToText(WidgetTester tester, {required bool removed}) async {
   await tester.pump();
   await mouse.moveTo(tester.getCenter(find.byType(MouseRegion).last));
   expect(f.calls.last.arguments['kind'], 'text');
+  if (declineCached) {
+    final mouseDevice = f.calls.last.arguments['device'] as int;
+    await manager.setSystemCursor('ready',
+        device: mouseDevice, canActivate: () => false);
+  }
   if (removed) await mouse.removePointer();
 
   reply.complete(cursorName);

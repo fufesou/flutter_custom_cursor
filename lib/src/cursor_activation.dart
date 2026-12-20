@@ -105,7 +105,11 @@ class CursorActivationOrder {
         isRegistrationCurrent() && (canActivate?.call() ?? true);
 
     final request = ++_lastRequest;
-    if (pending == null) {
+    // Declining a cached device request preserves the device's active cursor.
+    // A declined direct call still supersedes the previous direct request.
+    final checkBeforeRecording =
+        pending == null && (device != null || _waiting.isEmpty);
+    if (checkBeforeRecording) {
       if (!canSetCursor()) return;
       // Ready cursors must reach the channel before a subsequent delete.
       if (_waiting.isEmpty) return activate();
@@ -127,8 +131,9 @@ class CursorActivationOrder {
           if (!isRegistrationCurrent()) return;
           await (_priorityChanged ??= Completer<void>()).future;
         }
-        if (!_isCurrent(device, request) || !canSetCursor()) return;
+        if (!_isCurrent(device, request)) return;
       }
+      if (!checkBeforeRecording && !canSetCursor()) return;
       // Keep older pointers eligible until the platform confirms activation.
       await activate();
       activated = true;
