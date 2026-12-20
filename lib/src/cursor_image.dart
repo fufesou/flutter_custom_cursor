@@ -74,6 +74,12 @@ int _roundPixels(double size, TargetPlatform platform) {
 
 Future<ui.Image> _rasterize(ui.Image image, ui.Rect source, ui.Rect target,
     {required bool square}) async {
+  // Within half a mip level, expanding odd dimensions would blur thin strokes.
+  if (target.width * math.sqrt2 > source.width &&
+      target.height * math.sqrt2 > source.height) {
+    return _draw(image, source, target, square: square);
+  }
+
   // Mipmaps halve both axes and can drop an odd last row or column. Fit the
   // full image to a multiple of the coarsest sampling step before shrinking.
   double align(double size, double output) {

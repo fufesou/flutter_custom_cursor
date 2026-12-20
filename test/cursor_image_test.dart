@@ -25,6 +25,8 @@ void _scalingTests() {
     TargetPlatform.linux,
     TargetPlatform.windows
   ]) {
+    test('$platform keeps a centered one-pixel stroke sharp at 95% scale',
+        _Raster(platform, 1).checkCenteredStroke);
     test('$platform preserves the last row and column when shrinking',
         _Raster(platform, 1).checkEdges);
     for (final dpr in [1.0, 1.25, 2.0]) {
@@ -187,6 +189,28 @@ class _Raster {
       } else {
         expect((args['hotX'], args['hotY']), (w - shortSide, h - shortSide));
       }
+    }
+  }
+
+  Future<void> checkCenteredStroke() async {
+    const scale = 0.95;
+    const tolerance = 20;
+    for (final side in [31, 33, 35]) {
+      final center = (side ~/ 2).toDouble();
+      final image = await _paint(
+          ui.Rect.fromLTWH(center, 0, 1, side.toDouble()),
+          width: side,
+          height: side,
+          color: _white);
+      final args = await encode(image, ui.Offset(center, 0), scale)
+          .whenComplete(image.dispose);
+      final size = (side * scale).round();
+      expect((args['width'], args['height']), (size, size));
+      final bytes = await pixels(args);
+      final middle = (size * size) ~/ 2;
+      int alpha(int dx) => bytes[(middle + dx) * _channels + _alpha];
+      expect(alpha(0), closeTo(255, tolerance), reason: 'Center of $side px');
+      expect([alpha(-1), alpha(1)], everyElement(lessThan(tolerance)));
     }
   }
 
