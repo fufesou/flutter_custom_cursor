@@ -9,13 +9,22 @@ import 'cursor_fixture.dart';
 const _penDevice = 2;
 const _hoverDelta = Offset(1, 0);
 
-enum _PenStart { pending, shared, cached }
+enum _PenStart { target, shared, cached }
 
 enum _Override { mouseRemoved, replaced, direct }
 
 void main() {
   _transitionTests(penFirst: false);
   _transitionTests(penFirst: true);
+  for (final removed in [false, true]) {
+    testWidgets(
+        'pen enters text directly, removed = $removed',
+        (tester) => tester.runAsync(() => _checkTransition(tester,
+            start: _PenStart.target,
+            custom: false,
+            removed: removed,
+            penFirst: false)));
+  }
   for (final text in [false, true]) {
     testWidgets('delete a ready pen cursor, switched to text = $text',
         (tester) => tester.runAsync(() => _deleteReadyPen(tester, text: text)));
@@ -38,20 +47,20 @@ void main() {
     testWidgets(
         'a blocked mouse stays cancelled after ${action.name}',
         (tester) => tester.runAsync(
-            () => _mouseFirst(tester, _PenStart.pending, action: action)));
+            () => _mouseFirst(tester, _PenStart.target, action: action)));
   }
 }
 
 void _transitionTests({required bool penFirst}) {
-  for (final shared in [true, false]) {
+  for (final start in [_PenStart.shared, _PenStart.cached]) {
     for (final custom in [false, true]) {
       for (final removed in [false, true]) {
         testWidgets(
           '${penFirst ? "pen" : "mouse"} enters first, '
-          'pen moves from ${shared ? "shared" : "cached"} '
+          'pen moves from ${start.name} '
           'to ${custom ? "pending" : "text"} and ${removed ? "leaves" : "stays"}',
           (tester) => tester.runAsync(() => _checkTransition(tester,
-              shared: shared,
+              start: start,
               custom: custom,
               removed: removed,
               penFirst: penFirst)),
@@ -102,7 +111,7 @@ Future<
   final origin = tester.getCenter(regions.first);
   final destination = tester.getCenter(regions.last);
   final entry = switch (start) {
-    _PenStart.pending => destination,
+    _PenStart.target => destination,
     _PenStart.shared => origin,
     _PenStart.cached => tester.getCenter(regions.at(1)),
   };
@@ -125,8 +134,8 @@ Future<void> _deleteReadyPen(WidgetTester tester, {required bool text}) async {
   final mouseReady = f.register();
   await f.started.future;
   await f.register(name: 'pen');
-  final pointers = await _enterRegions(tester, f, _PenStart.pending,
-      target: f.cursor('pen'));
+  final pointers =
+      await _enterRegions(tester, f, _PenStart.target, target: f.cursor('pen'));
   if (text) {
     await tester
         .pumpWidget(_regions(f.cursor(), f.cursor(), SystemMouseCursors.text));
@@ -150,8 +159,8 @@ Future<void> _invalidPen(WidgetTester tester,
   if (replaced) await f.register(name: 'replacement');
   final penReply = f.pauseCreation();
   final penReady = f.register(name: 'pen');
-  final pointers = await _enterRegions(tester, f, _PenStart.pending,
-      target: f.cursor('pen'));
+  final pointers =
+      await _enterRegions(tester, f, _PenStart.target, target: f.cursor('pen'));
   mouseReply.complete(cursorName);
   await mouseReady;
   await tester.pump();
@@ -238,7 +247,7 @@ Future<void> _cancelMouse(
 }
 
 Future<void> _checkTransition(WidgetTester tester,
-    {required bool shared,
+    {required _PenStart start,
     required bool custom,
     required bool removed,
     required bool penFirst}) async {
@@ -246,10 +255,9 @@ Future<void> _checkTransition(WidgetTester tester,
   final reply = f.pauseCreation();
   final pending = f.register();
   await f.started.future;
-  if (!shared) await f.register(name: 'pen');
+  if (start == _PenStart.cached) await f.register(name: 'pen');
   final nextReply = custom ? f.pauseCreation() : null;
   final nextRegistration = custom ? f.register(name: 'next') : null;
-  final start = shared ? _PenStart.shared : _PenStart.cached;
   final target = custom ? f.cursor('next') : SystemMouseCursors.text;
 
   final pointers =
@@ -273,7 +281,7 @@ Future<void> _checkTransition(WidgetTester tester,
   await _send(tester, pointers.mouse.removePointer());
 
   expect(_activations(f), [
-    if (!shared) 'pen',
+    if (start == _PenStart.cached) 'pen',
     if (!custom) 'text',
     if (removed) cursorName,
     if (custom && !removed) 'next',
