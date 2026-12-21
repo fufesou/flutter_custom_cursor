@@ -99,16 +99,19 @@ void _nameTests() {
       final pending = first();
       await expectLater(other(), throwsStateError);
       await pending;
+      expect(manager.isCurrentRegistration(name, null), bufferFirst);
       await expectLater(other(), throwsStateError);
       expect(f.methods, [create]);
       await manager.deleteCursor(name);
+      expect(manager.isCurrentRegistration(name, null), isFalse);
       await other();
       expect(f.methods, [create, delete, create]);
     });
   }
   cursorTest('failed buffer creation releases its name', (f) async {
-    f.pauseCreation().complete('');
+    f.pauseCreation(name).complete('');
     await expectLater(buffer(), throwsA(isA<PlatformException>()));
+    expect(manager.isCurrentRegistration(name, null), isFalse);
     await f.register(name: name);
     expect(f.methods, [create, create]);
   });
@@ -159,12 +162,12 @@ void _pendingBufferTests() {
   for (final replace in [false, true]) {
     test('delete a pending buffer cursor, replace=$replace', () async {
       final f = await setupCursors(recordSystem: true);
-      final reply = f.pauseCreation();
+      final reply = f.pauseCreation(name);
       final first = manager.registerCursor(_data);
       await f.started.future;
       f.show(f.cursor(name));
       final deletion = manager.deleteCursor(name);
-      final next = replace ? f.pauseCreation() : null;
+      final next = replace ? f.pauseCreation(name) : null;
       final second = replace ? manager.registerCursor(_data) : null;
       reply.complete(name);
       await Future.wait([first, deletion]);

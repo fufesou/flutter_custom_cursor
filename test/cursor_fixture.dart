@@ -39,13 +39,13 @@ class CursorFixture {
   void show(MouseCursor cursor) =>
       mouse.handleDeviceCursorUpdate(device, null, [cursor]);
 
-  Completer<String> pauseCreation() {
+  Completer<String> pauseCreation([String name = cursorName]) {
     final response = Completer<String>();
     _response = response;
     addTearDown(() async {
       if (response.isCompleted) return;
-      response.complete(cursorName);
-      await manager.deleteCursor(cursorName);
+      response.complete(name);
+      await manager.deleteCursor(name);
     });
     return response;
   }

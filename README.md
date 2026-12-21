@@ -32,14 +32,19 @@ await manager.registerCursorImage(
   scale: 0.75, // Logical pixels per source pixel.
   devicePixelRatio: View.of(context).devicePixelRatio,
 );
-final cursor = FlutterCustomMemoryImageCursor(
-  key: cursorName,
-  registrationToken: manager.registrationTokenFor(cursorName),
-);
+final token = manager.registrationTokenFor(cursorName);
+final cursor = token == null
+    ? MouseCursor.defer
+    : FlutterCustomMemoryImageCursor(key: cursorName, registrationToken: token);
 ```
 
 The token lets Flutter reuse the cursor across rebuilds and refresh it after a
-retry. Use a new name when the image, scale or DPR changes. Await deletion
+retry. The lookup returns `null` if no image cursor is registered or pending
+under that name. With `registrationToken: null`, Flutter compares cursor
+objects by identity. Activation uses the cursor name and skips the token
+check, even for image cursors.
+
+Use a new name when the image, scale or DPR changes. Await deletion
 before reusing a name. GTK rounds sizes and hotspots to whole logical pixels.
 
 ## Register your custom cursor before

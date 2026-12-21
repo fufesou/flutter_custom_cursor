@@ -157,7 +157,7 @@ Future<void> _invalidPen(WidgetTester tester,
   final mouseReady = f.register();
   await f.started.future;
   if (replaced) await f.register(name: 'replacement');
-  final penReply = f.pauseCreation();
+  final penReply = f.pauseCreation('pen');
   final penReady = f.register(name: 'pen');
   final pointers =
       await _enterRegions(tester, f, _PenStart.target, target: f.cursor('pen'));
@@ -200,7 +200,7 @@ Future<void> _mouseFirst(WidgetTester tester, _PenStart start,
   final cached = start == _PenStart.cached;
   if (cached) await f.register(name: 'pen');
   if (action == _Override.direct) await f.register(name: 'direct');
-  final penReply = f.pauseCreation();
+  final penReply = f.pauseCreation('next');
   final penReady = f.register(name: 'next');
   final pointers =
       await _enterRegions(tester, f, start, target: f.cursor('next'));
@@ -256,7 +256,7 @@ Future<void> _checkTransition(WidgetTester tester,
   final pending = f.register();
   await f.started.future;
   if (start == _PenStart.cached) await f.register(name: 'pen');
-  final nextReply = custom ? f.pauseCreation() : null;
+  final nextReply = custom ? f.pauseCreation('next') : null;
   final nextRegistration = custom ? f.register(name: 'next') : null;
   final target = custom ? f.cursor('next') : SystemMouseCursors.text;
 

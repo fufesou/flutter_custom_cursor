@@ -225,8 +225,9 @@ class _Raster {
       ]) {
         final image =
             await _paint(stroke, width: side, height: side, color: _white);
-        final args = await encode(image, ui.Offset(edge, edge), scale)
-            .whenComplete(image.dispose);
+        final encoding = encode(image, ui.Offset(edge, edge), scale);
+        image.dispose();
+        final args = await encoding;
         expect((args['width'], args['height']), (size, size));
         final bytes = await pixels(args);
         expect(bytes.last, closeTo(255 * size / side, 2),

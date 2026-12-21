@@ -59,7 +59,8 @@ class CursorManager {
 
   bool isCurrentRegistration(String name, Object? token) {
     final registration = _registrations[name];
-    if (token == null) return registration?.token == null;
+    if (registration == null) return false;
+    if (token == null) return registration.token == null;
     return token is _ActivationToken &&
         identical(token.registration, registration);
   }
@@ -224,8 +225,6 @@ class CursorManager {
     await _getMethodChannel()
         .invokeMethod(_getMethod(deleteCursorMethod), {"name": name});
   }
-
-  void trackPointer(int device) => _activations.trackPointer(device);
 
   void releasePointer(int device, {bool removed = false}) =>
       _activations.releasePointer(device, removed: removed);

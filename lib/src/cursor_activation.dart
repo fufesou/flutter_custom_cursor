@@ -25,10 +25,6 @@ class CursorActivationOrder {
         !_requests.containsKey(device)) {
       _recordSystemCursor(device);
     }
-    trackPointer(device);
-  }
-
-  void trackPointer(int device) {
     if (_requests.containsKey(device)) _routedPointers.add(device);
   }
 

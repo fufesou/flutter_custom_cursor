@@ -26,7 +26,7 @@ void main() {
     final direct = manager.setSystemCursor(cursorName).whenComplete(() {
       finished = true;
     });
-    final penReply = f.pauseCreation();
+    final penReply = f.pauseCreation(_pen);
     final penReady = f.register(name: _pen);
     final pen = manager.setSystemCursor(_pen, device: _penDevice);
 
@@ -79,7 +79,7 @@ void _declinedRequestTests() {
       final firstReady = f.register();
       await f.started.future;
       final first = manager.setSystemCursor(cursorName);
-      final secondReply = pending ? f.pauseCreation() : null;
+      final secondReply = pending ? f.pauseCreation('second') : null;
       final secondReady = f.register(name: 'second');
       if (!pending) await secondReady;
       var checks = 0;
@@ -139,7 +139,7 @@ Future<void> _resumeDirect(CursorFixture f, {required bool removed}) async {
   final mouseReady = f.register();
   await f.started.future;
   final direct = manager.setSystemCursor(cursorName);
-  final penReply = f.pauseCreation();
+  final penReply = f.pauseCreation(_pen);
   final penReady = f.register(name: _pen);
   final pen = manager.setSystemCursor(_pen, device: _penDevice);
   if (removed) manager.releasePointer(_penDevice, removed: true);
@@ -182,7 +182,7 @@ Future<void> _overlap(CursorFixture f, _Outcome outcome,
   await f.started.future;
   final replaced = outcome == _Outcome.replaced;
   if (replaced) await f.register(name: _replacement);
-  final penCreation = cached ? null : f.pauseCreation();
+  final penCreation = cached ? null : f.pauseCreation(_pen);
   final penReady = f.register(name: _pen);
   if (cached) await penReady;
 
