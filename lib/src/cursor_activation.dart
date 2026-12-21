@@ -8,7 +8,6 @@ class CursorActivationOrder {
   final _waiting = <int>{};
   // Direct calls replace each other at the null key.
   final _requests = <int?, ({int id, Object? registration})>{};
-  final _routedPointers = <int>{};
   Completer<void>? _priorityChanged;
 
   void _handlePointerEvent(PointerEvent event) {
@@ -25,7 +24,6 @@ class CursorActivationOrder {
         !_requests.containsKey(device)) {
       _recordSystemCursor(device);
     }
-    if (_requests.containsKey(device)) _routedPointers.add(device);
   }
 
   void _recordSystemCursor(int device) {
@@ -42,17 +40,11 @@ class CursorActivationOrder {
 
   void releasePointer(int device, {required bool removed}) {
     if (_waiting.isEmpty) return;
-    if (removed) _routedPointers.remove(device);
-    // Flutter can replace a session on rebuild without routing a pointer event.
-    // A pending direct call must still respect the new system cursor.
-    final directPending = _waiting.contains(_requests[null]?.id);
-    if (!removed &&
-        (directPending ||
-            _routedPointers.contains(device) ||
-            !_requests.containsKey(device))) {
-      _recordSystemCursor(device);
-    } else {
+    if (removed) {
       _requests.remove(device);
+    } else {
+      // Flutter disposes the session on a cursor change, even on rebuild.
+      _recordSystemCursor(device);
     }
     _wakeWaiters();
   }
@@ -85,7 +77,6 @@ class CursorActivationOrder {
       GestureBinding.instance.pointerRouter
           .removeGlobalRoute(_handlePointerEvent);
       _requests.clear();
-      _routedPointers.clear();
     }
   }
 

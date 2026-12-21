@@ -57,6 +57,7 @@ class CursorManager {
 
   Object? registrationTokenFor(String name) => _registrations[name]?.token;
 
+  /// A `null` [token] matches only an existing buffer registration for [name].
   bool isCurrentRegistration(String name, Object? token) {
     final registration = _registrations[name];
     if (registration == null) return false;

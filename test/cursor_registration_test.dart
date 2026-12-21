@@ -6,7 +6,6 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_custom_cursor/flutter_custom_cursor.dart';
@@ -24,7 +23,7 @@ MouseCursorSession _session([MouseCursor cursor = _byName, int id = device]) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   _activationTests();
-  _overlappingPointerTests();
+  _Action.values.forEach(_overlappingPointerTests);
   _failureTests();
   for (final pending in [false, true]) {
     cursorTest('retry failed activation after rebuild, pending=$pending',
@@ -88,12 +87,14 @@ void _activationTests() {
   }
 }
 
-enum _Stylus { shared, cancelled, active, removed, cached, disposed }
+enum _Stylus { shared, pending, ready, cached }
 
-void _overlappingPointerTests() {
+enum _Action { stay, switchToSystem, remove }
+
+void _overlappingPointerTests(_Action action) {
   const stylusDevice = 2;
   for (final state in _Stylus.values) {
-    cursorTest('pending mouse activation with $state', (f) async {
+    cursorTest('pending mouse activation with $state, $action', (f) async {
       final reply = f.pauseCreation();
       final first = f.register();
       await f.started.future;
@@ -104,18 +105,17 @@ void _overlappingPointerTests() {
       if (state == _Stylus.cached) await second;
       final stylus = _session(f.cursor(name), stylusDevice);
       final pen = stylus.activate();
-      final cancelled = shared || state == _Stylus.cancelled;
-      if (!cancelled) await pen;
-      if (cancelled || state == _Stylus.disposed) stylus.dispose();
-      if (state == _Stylus.removed || state == _Stylus.cached) {
-        GestureBinding.instance.pointerRouter
-            .route(const PointerRemovedEvent(device: stylusDevice));
-      }
+      final pending = shared || state == _Stylus.pending;
+      if (!pending) await pen;
+      if (action == _Action.switchToSystem) stylus.dispose();
+      final removed = action == _Action.remove;
+      if (removed) manager.releasePointer(stylusDevice, removed: true);
       reply.complete(cursorName);
       await Future.wait([first, mouse, pen, if (second != null) second]);
       final sets = f.calls.where((call) => call.method.startsWith(activate));
+      final shown = !pending || action == _Action.stay;
       expect(sets.map((call) => call.arguments['name']),
-          [if (!cancelled) name, if (state != _Stylus.active) cursorName]);
+          [if (shown) name, if (removed) cursorName]);
     });
   }
 }
