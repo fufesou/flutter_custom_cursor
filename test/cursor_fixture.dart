@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_custom_cursor/cursor_manager.dart';
 import 'package:flutter_custom_cursor/flutter_custom_cursor.dart';
@@ -76,6 +77,16 @@ void cursorTest(String name, Future<void> Function(CursorFixture) run) =>
 
 Future<CursorFixture> setupCursors({bool recordSystem = false}) async {
   final binding = TestWidgetsFlutterBinding.instance;
+  // testWidgets installs its own handler for tester.takeException().
+  if (!binding.inTest) {
+    final previous = FlutterError.onError;
+    final reports = <FlutterErrorDetails>[];
+    FlutterError.onError = reports.add;
+    addTearDown(() {
+      FlutterError.onError = previous;
+      expect(reports, isEmpty);
+    });
+  }
   final routes = binding.pointerRouter.debugGlobalRouteCount;
   final messenger = binding.defaultBinaryMessenger;
   final fixture = CursorFixture(await createTestImage(width: 4, height: 4));

@@ -63,6 +63,9 @@ cursorName = await CursorManager.instance.registerCursor(CursorData()
 
 Note that a String `cacheName` will be returned by the function `registerCursor`, which can be used to set this cursor to system or delete this cursor.
 
+`registerCursor` fails with a `StateError` if the name is already registered
+or pending. Await `deleteCursor(name)` before reusing the name.
+
 `CursorData.buffer` is a `Uint8List` which contains the cursor data. Be aware that on Windows, `buffer` is formatted by `rawBGRA`, other OS(s) are `rawPNG`.
 
 see the example project for details.
