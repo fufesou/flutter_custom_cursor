@@ -70,6 +70,8 @@ class CursorManager {
       _registrations[name]?.pending;
 
   /// Registers [image] at [scale] logical pixels per source pixel.
+  /// [hotSpot] is in source pixels. Registration fails with an [ArgumentError]
+  /// unless `0 <= dx < image.width` and `0 <= dy < image.height`.
   ///
   /// Both registration APIs reserve [name]. While an image is pending, repeated
   /// [registerCursorImage] calls share the first call's [Future] and arguments.
